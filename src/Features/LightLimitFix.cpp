@@ -921,6 +921,16 @@ namespace
 		return stem;
 	}
 
+	bool IsParticleLightShape(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_shaderProperty)
+	{
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (!a_shaderProperty->flags.all(Flag::kSoftEffect, Flag::kZBufferTest))
+			return false;
+
+		auto* alphaProperty = static_cast<RE::NiAlphaProperty*>(a_geometry->GetGeometryRuntimeData().alphaProperty.get());
+		return alphaProperty && alphaProperty->alphaFlags == 4109;
+	}
+
 	/** @brief Finds the one call to BSBatchRenderer::RenderPassImmediately in BSShaderAccumulator::RenderPersistentPassList; 0 if not exactly one. */
 	std::uintptr_t FindPersistentPassListDrawCall()
 	{
@@ -993,16 +1003,16 @@ void LightLimitFix::ParticleLightConfigStore::Load()
 	}
 }
 
-LightLimitFix::VertexColorCacheEntry LightLimitFix::GetParticleLightConfig(RE::BSRenderPass* a_pass)
+LightLimitFix::VertexColorCacheEntry LightLimitFix::GetParticleLightConfig(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_shaderProperty)
 {
-	if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty)
+	if (!a_geometry || !a_shaderProperty)
 		return {};
 
 	if (!settings.EnableParticleLights)
 		return {};
 
-	auto shaderProperty = a_pass->shaderProperty->GetRTTI() == globals::rtti::BSEffectShaderPropertyRTTI.get() ?
-	                          static_cast<RE::BSEffectShaderProperty*>(a_pass->shaderProperty) :
+	auto shaderProperty = a_shaderProperty->GetRTTI() == globals::rtti::BSEffectShaderPropertyRTTI.get() ?
+	                          static_cast<RE::BSEffectShaderProperty*>(a_shaderProperty) :
 	                          nullptr;
 	if (!shaderProperty || shaderProperty->lightData)
 		return {};
@@ -1011,11 +1021,11 @@ LightLimitFix::VertexColorCacheEntry LightLimitFix::GetParticleLightConfig(RE::B
 	if (!material)
 		return {};
 
-	auto parent = a_pass->geometry->parent;
+	auto parent = a_geometry->parent;
 	if (!parent || parent->GetRTTI() != globals::rtti::NiBillboardNodeRTTI.get())
 		return {};
 
-	auto* node = a_pass->geometry;
+	auto* node = a_geometry;
 	auto& linearLighting = globals::features::linearLighting;
 	const bool colorManagementEnabled = linearLighting.IsLinearLightingActive();
 	const bool acesCgEnabled = colorManagementEnabled && linearLighting.IsACEScgActive();
@@ -1057,8 +1067,8 @@ LightLimitFix::VertexColorCacheEntry LightLimitFix::GetParticleLightConfig(RE::B
 	entry.acescgEnabled = acesCgEnabled;
 	entry.config = config;
 	entry.baseColor = { 1, 1, 1, 1 };
-	if (auto rendererData = a_pass->geometry->GetGeometryRuntimeData().rendererData) {
-		if (auto triShape = a_pass->geometry->AsTriShape()) {
+	if (auto rendererData = a_geometry->GetGeometryRuntimeData().rendererData) {
+		if (auto triShape = a_geometry->AsTriShape()) {
 			const std::uint32_t vertexSize = rendererData->vertexDesc.GetSize();
 			if (rendererData->vertexDesc.HasFlag(RE::BSGraphics::Vertex::Flags::VF_COLORS) && rendererData->rawVertexData && vertexSize > 0u) {
 				const std::uint32_t offset = rendererData->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::Attribute::VA_COLOR);
@@ -1138,12 +1148,21 @@ bool LightLimitFix::CheckParticleLightPass(RE::BSRenderPass* a_pass)
 	if (!alphaProperty || alphaProperty->alphaFlags != 4109)
 		return true;
 
-	auto reference = GetParticleLightConfig(a_pass);
+	auto reference = GetParticleLightConfig(a_pass->geometry, a_pass->shaderProperty);
 	if (reference.valid) {
 		if (QueueParticleLight(a_pass, reference))
 			return !(settings.EnableParticleLightsCulling && reference.config.cull);
 	}
 	return true;
+}
+
+bool LightLimitFix::IsParticleLightEmitter(RE::BSGeometry* a_geometry)
+{
+	if (!loaded || !a_geometry)
+		return false;
+
+	auto* shaderProperty = a_geometry->GetGeometryRuntimeData().shaderProperty.get();
+	return shaderProperty && IsParticleLightShape(a_geometry, shaderProperty) && GetParticleLightConfig(a_geometry, shaderProperty).valid;
 }
 
 void LightLimitFix::AddParticleLightsToBuffer(eastl::vector<LightData>& a_lightsData)

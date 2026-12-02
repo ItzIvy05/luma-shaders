@@ -45,6 +45,7 @@ struct LightLimitFix : OverlayFeature
 	std::shared_mutex particleLightsMutex;
 
 	bool CheckParticleLights(RE::BSRenderPass* a_pass, uint32_t a_technique);
+	bool IsParticleLightEmitter(RE::BSGeometry* a_geometry);
 
 	/** @brief Queues or culls a candidate particle light pass. Kept out of line so other passes skip its vector register saves. */
 	[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* a_pass);
@@ -640,7 +641,7 @@ private:
 
 	static inline float SmoothStep(float edge0, float edge1, float x);
 
-	VertexColorCacheEntry GetParticleLightConfig(RE::BSRenderPass* a_pass);
+	VertexColorCacheEntry GetParticleLightConfig(RE::BSGeometry* a_geometry, RE::BSShaderProperty* a_shaderProperty);
 	bool QueueParticleLight(RE::BSRenderPass* a_pass, VertexColorCacheEntry& a_reference);
 };
 

@@ -165,13 +165,12 @@ float MenuHeaderRenderer::RenderNavButtons(bool docked, ImVec2 min, float size, 
 
 std::string MenuHeaderRenderer::GetTitleText()
 {
-	return std::format("Community Shaders {}", Util::GetFormattedVersion(Plugin::VERSION));
+	return "Luma Shaders";
 }
 
 std::string MenuHeaderRenderer::GetBuildTagText()
 {
-	const auto expectedTag = std::format("v{}", Util::GetFormattedVersion(Plugin::VERSION));
-	return Plugin::BUILD_DESCRIBE != expectedTag ? Util::GetBuildLabel() : std::string();
+	return {};
 }
 
 std::string MenuHeaderRenderer::GetGameVersionText()

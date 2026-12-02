@@ -21,6 +21,7 @@
 #include "Features/Effects11.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/HDRDisplay.h"
+#include "Features/HiZOcclusion.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/PostProcessing.h"
@@ -32,6 +33,7 @@
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
+#include "Features/Skylighting.h"
 #include "Features/Upscaling.h"
 #include "Features/VolumetricLighting.h"
 
@@ -1034,6 +1036,84 @@ namespace Hooks
 	};
 #endif
 
+	struct BSAccumProcess_RegisterObject
+	{
+		static uint64_t thunk(RE::BSGraphics::BSShaderAccumulator* accum, RE::NiAVObject* object, uint64_t flags)
+		{
+			const auto result = Register(accum, object, flags);
+			SunCascades::Record(object);
+			return result;
+		}
+
+		static uint64_t Register(RE::BSGraphics::BSShaderAccumulator* accum, RE::NiAVObject* object, uint64_t flags)
+		{
+			auto& hiz = globals::features::hiZOcclusion;
+			if (hiz.loaded && hiz.settings.enableHiZCulling) {
+				const uint32_t renderMode = accum->GetRuntimeData().renderMode;
+				const uint8_t pass = renderMode < 30 ? HiZOcclusion::GetPassKind(renderMode) : 0;
+				const bool collectStats = hiz.IsCollectingStats();
+				if (!collectStats && (pass == 0 || !hiz.CullsRenderMode(renderMode))) {
+					return func(accum, object, flags);
+				}
+
+				auto* geo = netimmerse_cast<RE::BSGeometry*>(object);
+
+				if (!geo || geo->worldBound.radius <= 0.0f) {
+					return func(accum, object, flags);
+				}
+
+				auto* refr = object->GetUserData();
+				if (!refr) {
+					return func(accum, object, flags);
+				}
+
+				if (collectStats)
+					hiz.stats.accumRegisterCalls.fetch_add(1, std::memory_order_relaxed);
+
+				if (renderMode >= 30) {
+					return func(accum, object, flags);
+				}
+
+				if (collectStats)
+					hiz.stats.renderModeCalls[renderMode].fetch_add(1, std::memory_order_relaxed);
+
+				const bool allowCulling = pass != 0 && hiz.CullsRenderMode(renderMode) &&
+				                          (pass != HiZOcclusion::kCameraPass || HiZOcclusion::IsMainViewRegistration(renderMode, accum)) &&
+				                          !globals::features::skylighting.inOcclusion &&
+				                          !(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)) &&
+				                          !hiz.IsPlayerAttachedGeometry(geo, refr) &&
+				                          !globals::features::lightLimitFix.IsParticleLightEmitter(geo);
+
+				if (allowCulling) {
+					// Initialize the thread-local registration if this thread is calling the hook for the first time
+					[[maybe_unused]] static thread_local bool threadRegistered = [&hiz]() {
+						std::lock_guard<std::mutex> lock(hiz.threadVectorsMutex);
+						hiz.allThreadVectors.push_back(&HiZOcclusion::localPendingGeometry);
+						return true;
+					}();
+
+					// Append to local list with zero thread synchronization
+					HiZOcclusion::localPendingGeometry.push_back({ geo, pass });
+
+					if (pass == HiZOcclusion::kSunShadowPass)
+						hiz.CaptureSunShadowDirection(accum->camera);
+
+					if ((pass == HiZOcclusion::kCameraPass ? hiz.IsGeometryOccluded(geo) : hiz.IsShadowCasterOccluded(geo)) && hiz.IsStillHidden(geo, pass)) {
+						if (collectStats)
+							hiz.stats.earlyCulledCount.fetch_add(1, std::memory_order_relaxed);
+						if (pass == HiZOcclusion::kSunShadowPass) {
+							HiZOcclusion::MarkShadowReceiver(accum, geo);
+						}
+						return 0;
+					}
+				}
+			}
+
+			return func(accum, object, flags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	namespace CSShadersSupport
 	{
 		RE::BSImagespaceShader* CurrentlyDispatchedShader = nullptr;
@@ -1274,6 +1354,21 @@ namespace Hooks
 		}
 
 		stl::write_thunk_call<BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights>(REL::RelocationID(100565, 107300).address() + Util::VersionedRelocation::Select(0x523, 0xB0E, 0xB30));
+
+		// Hook engine primary object registration for HIZ Occlusion
+		if (!REL::Module::IsVR()) {
+			const auto registerObjectCall = REL::RelocationID(74809, 76558).address() + REL::Relocate(0x73, 0xD3);
+			if (Util::VersionedRelocation::IsCallTo(registerObjectCall, REL::RelocationID(99923, 106567).address())) {
+				logger::info("Hooking BSAccumProcess::RegisterObject for HiZ Occlusion");
+				stl::write_thunk_call<BSAccumProcess_RegisterObject>(registerObjectCall);
+				globals::features::hiZOcclusion.cullingHookInstalled = true;
+			} else {
+				logger::warn("HiZ Occlusion: unexpected code at BSAccumProcess::RegisterObject call site, early culling disabled");
+			}
+			SunCascades::Install(globals::features::hiZOcclusion.cullingHookInstalled);
+		} else {
+			logger::info("HiZ Occlusion: culling is not supported on Skyrim VR, skipping it");
+		}
 	}
 
 	void InstallEarlyHooks()
