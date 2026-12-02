@@ -15,6 +15,55 @@
 #include "Globals.h"
 #include "State.h"
 
+namespace
+{
+	// gray in red, copied to rgb with opaque alpha
+	void ReplicateRed(DirectX::XMVECTOR* a_out, const DirectX::XMVECTOR* a_in, size_t a_width, size_t)
+	{
+		for (size_t i = 0; i < a_width; ++i) {
+			a_out[i] = DirectX::XMVectorSelect(DirectX::g_XMOne, DirectX::XMVectorSplatX(a_in[i]), DirectX::g_XMSelect1110);
+		}
+	}
+
+	// presets sample gray textures as rgba
+	HRESULT ExpandGrayToRGBA(DirectX::ScratchImage& a_image)
+	{
+		const auto format = a_image.GetMetadata().format;
+		if (format != DXGI_FORMAT_R8_UNORM && format != DXGI_FORMAT_R16_UNORM)
+			return S_OK;
+
+		const auto rgbaFormat = format == DXGI_FORMAT_R8_UNORM ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R16G16B16A16_UNORM;
+		DirectX::ScratchImage rgba;
+		HRESULT hr = DirectX::Convert(a_image.GetImages(), a_image.GetImageCount(), a_image.GetMetadata(), rgbaFormat, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, rgba);
+		if (FAILED(hr))
+			return hr;
+
+		DirectX::ScratchImage replicated;
+		hr = DirectX::TransformImage(rgba.GetImages(), rgba.GetImageCount(), rgba.GetMetadata(), ReplicateRed, replicated);
+		if (SUCCEEDED(hr))
+			a_image = std::move(replicated);
+		return hr;
+	}
+
+	// textures without mips alias when sampled small
+	HRESULT GenerateMipChain(DirectX::ScratchImage& a_image)
+	{
+		const auto& metadata = a_image.GetMetadata();
+		if (metadata.mipLevels > 1 || DirectX::IsCompressed(metadata.format) || (metadata.width == 1 && metadata.height == 1 && metadata.depth == 1))
+			return S_OK;
+
+		DirectX::ScratchImage mipChain;
+		HRESULT hr;
+		if (metadata.dimension == DirectX::TEX_DIMENSION_TEXTURE3D)
+			hr = DirectX::GenerateMipMaps3D(a_image.GetImages(), a_image.GetImageCount(), metadata, DirectX::TEX_FILTER_BOX, 0, mipChain);
+		else
+			hr = DirectX::GenerateMipMaps(a_image.GetImages(), a_image.GetImageCount(), metadata, DirectX::TEX_FILTER_BOX, 0, mipChain);
+		if (SUCCEEDED(hr))
+			a_image = std::move(mipChain);
+		return hr;
+	}
+}
+
 std::filesystem::path Effect::GetFilePath() const
 {
 	return PresetManager::GetSingleton().GetENBSeriesPath() / GetName();
@@ -575,6 +624,31 @@ Effect::TechniqueSequenceResult Effect::ExecuteTechniqueSequence(const std::stri
 	return { wroteChain, targetInOutput, targetInTemp };
 }
 
+void Effect::ExecuteTechniquesOnto(const std::string& a_baseTechniqueName, ID3D11ShaderResourceView* a_input, ID3D11RenderTargetView* a_target, ID3D11BlendState* a_blendState)
+{
+	if (!IsCompiled() || !effect)
+		return;
+
+	auto sequenceIt = techniques.find(a_baseTechniqueName);
+	if (sequenceIt == techniques.end())
+		return;
+
+	SetShaderResourceVariable("TextureColor", a_input);
+
+	auto context = globals::d3d::context;
+	uint32_t passOffset = 0;
+	for (auto& techniqueInfo : sequenceIt->second) {
+		if (!techniqueInfo.technique || !IsTechniqueEnabled(techniqueInfo))
+			continue;
+
+		// a technique with its own target writes there unblended
+		const bool ownTarget = !techniqueInfo.renderTargetName.empty();
+		context->OMSetBlendState(ownTarget ? nullptr : a_blendState, nullptr, 0xFFFFFFFF);
+		RenderPasses(techniqueInfo.technique.get(), ownTarget ? GetRenderTargetView(techniqueInfo.renderTargetName, a_target) : a_target, passOffset);
+		passOffset += techniqueInfo.passCount;
+	}
+}
+
 bool Effect::ExecuteTechnique(const std::string& techniqueName, TextureManager::Texture& output)
 {
 	if (!IsCompiled() || !effect)
@@ -612,15 +686,35 @@ ID3D11ShaderResourceView* Effect::LoadTextureFromFile(const std::string& filenam
 	if (cacheIt != customTextureCache.end())
 		return cacheIt->second.get();
 
-	std::filesystem::path filepath = PresetManager::GetSingleton().GetENBSeriesPath() / filename;
+	std::filesystem::path name;
+	try {
+		name = filename;
+	} catch (const std::exception& e) {
+		logger::error("[EFFECTS11] Invalid texture file name '{}': {}", filename, e.what());
+		return nullptr;
+	}
+
+	// enbseries first, then a path from the game folder
+	std::filesystem::path filepath = PresetManager::GetSingleton().GetENBSeriesPath() / name;
+	std::error_code ec;
+	if (!std::filesystem::exists(filepath, ec)) {
+		const auto gameRootPath = std::filesystem::absolute(name, ec);
+		if (!ec && std::filesystem::exists(gameRootPath, ec))
+			filepath = gameRootPath;
+	}
 
 	winrt::com_ptr<ID3D11ShaderResourceView> srv;
 
 	DirectX::ScratchImage image;
 	HRESULT hr = DirectX::LoadFromDDSFile(filepath.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, image);
 	// PNG color-space metadata must not add hardware sRGB decoding to preset LUT values.
-	if (FAILED(hr))
+	if (FAILED(hr)) {
 		hr = DirectX::LoadFromWICFile(filepath.c_str(), DirectX::WIC_FLAGS_IGNORE_SRGB, nullptr, image);
+		if (SUCCEEDED(hr) && FAILED(ExpandGrayToRGBA(image)))
+			logger::warn("[EFFECTS11] Failed to expand grayscale texture '{}' to RGBA", filepath.string());
+	}
+	if (SUCCEEDED(hr) && FAILED(GenerateMipChain(image)))
+		logger::warn("[EFFECTS11] Failed to generate mipmaps for texture '{}'", filepath.string());
 	if (SUCCEEDED(hr))
 		hr = DirectX::CreateShaderResourceView(device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), srv.put());
 

@@ -33,9 +33,6 @@ public:
 		};
 	}
 
-	/** @brief The active preset belongs to the active preset pack, so nothing goes in the user config. */
-	virtual bool UsesMainSettings() const override { return false; }
-
 	struct alignas(16) PerFrame
 	{
 		uint Enable;
@@ -44,7 +41,8 @@ public:
 		float FireIntensity;
 
 		float FireCurve;
-		float pad0[3];
+		float PBRColorPow;
+		float pad0[2];
 
 		float CloudsCurve;
 		float CloudsDesaturation;
@@ -64,7 +62,7 @@ public:
 		float LightSpriteCurve;
 		float ProceduralSunHaloFalloff;
 		float ProceduralSunRadianceLimit;
-		float pad1;
+		uint EnableParticle;
 
 		float ParticleIntensity;
 		float ParticleLightingInfluence;
@@ -170,7 +168,7 @@ public:
 		uint GameVolumetricRaysDisableDithering;
 		float2 GameVolumetricRaysPad0;
 
-		float3 GameVolumetricRaysLightScale;  ///< Ungraded over graded sunlight, so game VL stays lit by the weather's own sunlight
+		float3 GameVolumetricRaysSunColor;
 		float GameVolumetricRaysCustomContribution;
 
 		float3 GameVolumetricRaysCustomColor;
@@ -180,7 +178,7 @@ public:
 	static_assert(offsetof(PerFrame, VolumetricFogColorFilter) % 16 == 0);
 	static_assert(offsetof(PerFrame, VolumetricRaysSkyColor) % 16 == 0);
 	static_assert(offsetof(PerFrame, VolumetricRaysSampleCount) % 16 == 0);
-	static_assert(offsetof(PerFrame, GameVolumetricRaysLightScale) % 16 == 0);
+	static_assert(offsetof(PerFrame, GameVolumetricRaysSunColor) % 16 == 0);
 	static_assert(offsetof(PerFrame, GameVolumetricRaysCustomColor) % 16 == 0);
 	static_assert(offsetof(PerFrame, EnableCloudsScattering) % 16 == 0);
 	static_assert(offsetof(PerFrame, SkyScatteringColor) % 16 == 0);
@@ -191,6 +189,12 @@ public:
 	static_assert(offsetof(PerFrame, MasserBillboardTan) % 16 == 0);
 	static_assert(offsetof(PerFrame, StarsCurve) % 16 == 0);
 	static_assert(offsetof(PerFrame, AuroraCurve) % 16 == 0);
+
+	struct Settings
+	{
+		bool IgnorePresetParticles = true;
+		float PBRColorPowStrength = 0.0f;
+	} settings;
 
 	bool enableEffect = false;
 
@@ -225,14 +229,19 @@ public:
 	float3 scatteringSunDirection = { 0.0f, 0.0f, 1.0f };
 	/** @brief Angular radius of the [PROCEDURALSUN] disc, in radians; the adaptation sun mask covers it. */
 	float proceduralSunAngularRadius = 0.0f;
-	/** @brief Per-channel sunlight before over after the [ENVIRONMENT] direct lighting grade, from the last OverrideWeather. */
-	float3 directLightingUngradeScale = { 1.0f, 1.0f, 1.0f };
+	float3 ungradedSunlight = { 0.0f, 0.0f, 0.0f };
+	float3 gradedSunlight = { 0.0f, 0.0f, 0.0f };
+	bool sunlightGraded = false;
+	float3 volumetricSunColor = { 0.0f, 0.0f, 0.0f };
 
 	PerFrame GetCommonBufferData();
 	/** @brief Fills the [SKYSCATTERING] and cloud lighting fields of the per-frame buffer. */
 	void UpdateSkyScattering(PerFrame& a_data);
 
 	virtual void DrawSettings() override;
+	virtual void LoadSettings(json& o_json) override;
+	virtual void SaveSettings(json& o_json) override;
+	virtual void RestoreDefaultSettings() override;
 	virtual void Load() override;
 	virtual void SetupResources() override;
 	virtual void PostSetupResources() override;
@@ -255,6 +264,8 @@ public:
 	void DrawSunRays();
 
 	void OnSkyUpdateColors(RE::Sky* a_sky);
+	/** @brief Records the sunlight the game volumetric lighting should use: ungraded, but with the dims applied after grading. Runs after Sky Sync's dim. */
+	void FinishSkyUpdateColors(RE::Sky* a_sky);
 	void OverrideWeather(RE::Sky* a_sky);
 	void CheckCommonData();
 	void OverridePointLightColor(float3& a_color);

@@ -7,7 +7,10 @@
 #include "Effects/ENBDepthOfField.h"
 #include "Effects/ENBEffect.h"
 #include "Effects/ENBEffectPostPass.h"
+#include "Effects/ENBEffectPrePass.h"
 #include "Effects/ENBLens.h"
+#include "Effects/ENBSunSprite.h"
+#include "Effects/ENBUnderwater.h"
 #include "Profiler.h"
 
 enum class TimeOfDay1Index : int
@@ -61,15 +64,18 @@ public:
 	void UpdateCommonVariablesForEffect(Effect& effect);
 
 public:
+	ENBEffectPrePass enbEffectPrePass;
 	ENBDepthOfField enbDepthOfField;
 	ENBBloom enbBloom;
 	ENBLens enbLens;
 	ENBAdaptation enbAdaptation;
+	ENBSunSprite enbSunSprite;
 	ENBEffect enbEffect;
+	ENBUnderwater enbUnderwater;
 	ENBEffectPostPass enbEffectPostPass;
 
 	/** @brief Every preset effect, in execution order. */
-	auto AllEffects() { return std::to_array<EffectBase*>({ &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbEffect, &enbEffectPostPass }); }
+	auto AllEffects() { return std::to_array<EffectBase*>({ &enbEffectPrePass, &enbDepthOfField, &enbBloom, &enbLens, &enbAdaptation, &enbSunSprite, &enbEffect, &enbUnderwater, &enbEffectPostPass }); }
 
 	// Common resources shared across effects
 	void CreateCommonResources();
@@ -88,6 +94,7 @@ public:
 
 	// Color correction compute shader resources
 	winrt::com_ptr<ID3D11ComputeShader> colorCorrectionComputeShader;
+	winrt::com_ptr<ID3D11ComputeShader> colorCorrectionCopyComputeShader;
 	winrt::com_ptr<ID3D11Buffer> colorCorrectionConstantBuffer;
 
 	static std::string LoadShaderFile(const char* path);
@@ -104,6 +111,8 @@ public:
 		float enbWeather[4];  // ENB SDK "Weather": x/y = [WEATHERnnn] indices of those weathers (0 = not listed), z/w as weather
 		float timeOfDay1[4];
 		float timeOfDay2[4];
+		float fxTimeOfDay1[4];  // what .fx files see, real values indoors too
+		float fxTimeOfDay2[4];
 		float eNightDayFactor;
 		float eInteriorFactor;
 		float fieldOfView;
@@ -125,6 +134,9 @@ public:
 		uint32_t useAdaptation = 0xFFFFFFFF;
 		uint32_t useDepthOfField = 0xFFFFFFFF;
 		uint32_t usePostPass = 0xFFFFFFFF;
+		uint32_t usePrepass = 0xFFFFFFFF;
+		uint32_t useSunGlare = 0xFFFFFFFF;
+		uint32_t useUnderwater = 0xFFFFFFFF;
 
 		uint32_t enableMultipleWeathers = 0xFFFFFFFF;
 		uint32_t enableLocationWeather = 0xFFFFFFFF;
@@ -164,8 +176,12 @@ public:
 	/** @brief Copies source into distinct destination with CopyResource when full layouts match, else via CopyTexture, leaving no RTV bound. */
 	void CopyToTarget(ID3D11Texture2D* source, ID3D11ShaderResourceView* sourceSRV, ID3D11Texture2D* destination, ID3D11RenderTargetView* destinationRTV);
 
+	/** @brief Copies an effect result back into kMAIN. */
+	void CopyToMain(TextureManager::Texture& a_result);
+
 	// Color correction using compute shader
-	void ApplyColorCorrection(ID3D11UnorderedAccessView* textureUAV);
+	/** @brief Corrects textureUAV in place, or reads a_source and writes the corrected copy into textureUAV in one pass. */
+	bool ApplyColorCorrection(ID3D11UnorderedAccessView* textureUAV, ID3D11ShaderResourceView* a_source = nullptr);
 
 	void ReloadShaders();
 

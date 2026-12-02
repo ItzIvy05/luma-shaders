@@ -96,6 +96,7 @@ namespace
 		{ "WEATHER", Group::TimeAndWeather },
 		{ "ENVIRONMENT", Group::Lighting },
 		{ "IMAGEBASEDLIGHTING", Group::Lighting },
+		{ "SSAO_SSIL", Group::Lighting },
 		{ "PARTICLE", Group::Lighting },
 		{ "LIGHTSPRITE", Group::Lighting },
 		{ "FIRE", Group::Lighting },
@@ -165,6 +166,8 @@ namespace
 			return { T("feature.effects11.category.environment", "Environment"), T("feature.effects11.category.environment_desc", "Sun, ambient and point light strength and color, plus fog.") };
 		if (a_category == "IMAGEBASEDLIGHTING")
 			return { T("feature.effects11.category.imagebasedlighting", "Image Based Lighting"), T("feature.effects11.category.imagebasedlighting_desc", "Strength of image based lighting.") };
+		if (a_category == "SSAO_SSIL")
+			return { T("feature.effects11.category.ssao_ssil", "Ambient Occlusion and Indirect Lighting"), T("feature.effects11.category.ssao_ssil_desc", "Drives Screen Space GI while the preset owns it: AO and IL amounts, and whether indirect lighting is on.") };
 		if (a_category == "PARTICLE")
 			return { T("feature.effects11.category.particle", "Particles"), T("feature.effects11.category.particle_desc", "Particle brightness and how much scene lighting affects particles.") };
 		if (a_category == "LIGHTSPRITE")
@@ -842,6 +845,8 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 	const bool active = settingManager.IsCategoryEnabled(a_category);
 	const bool exteriorOnly = settingManager.IsCategoryExteriorOnly(a_category);
 	const bool weatherAware = settingManager.IsWeatherSystemEnabled() && settingManager.CategoryHasWeatherSupport(a_category);
+	const bool isParticle = a_category == "PARTICLE";
+	const bool handledByCS = isParticle && globals::features::effects11.settings.IgnorePresetParticles;
 	const bool handedOff = E11Handoff::IsE11SettingHandedOff(a_category);
 
 	if (!settingsFilter.empty())
@@ -853,10 +858,12 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 	const char* exteriorTag = exteriorOnly && IsInterior() ? T(TKEY("tag_exterior_only"), "Exterior only") : nullptr;
 	const char* offTag = active ? nullptr : T(TKEY("tag_off"), "Off");
 	const char* sceneTag = handedOff ? T(TKEY("tag_scene"), "Scene") : nullptr;
+	const char* csTag = handledByCS ? T(TKEY("tag_handled_by_cs"), "Handled by CS") : nullptr;
 	Effects11UI::HeaderTags({ { sceneTag, Util::Colors::GetInfo() },
 		{ weatherTag.empty() ? nullptr : weatherTag.c_str(), Util::Colors::GetInfo() },
 		{ exteriorTag, Util::Colors::GetWarning() },
-		{ offTag, Util::Colors::GetDisabled() } });
+		{ offTag, Util::Colors::GetDisabled() },
+		{ csTag, Util::Colors::GetInfo() } });
 
 	if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && ImGui::BeginTooltip()) {
 		ImGui::PushTextWrapPos(ImGui::GetFontSize() * Effects11UI::kTooltipWrapEm);
@@ -908,12 +915,20 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 		Util::Text::WrappedInfo("%s", fallback.c_str());
 	}
 
+	if (a_category == "ENVIRONMENT") {
+		ImGui::SliderFloat(T(TKEY("pbr_color_pow"), "ColorPow on PBR Metals"), &globals::features::effects11.settings.PBRColorPowStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T(TKEY("pbr_color_pow_tip"), "How much of the preset's ColorPow reaches the reflection colour of metallic PBR materials.\nAt 0 metals keep their authored colours, at 1 they match every other material."));
+	}
+
+	if (isParticle)
+		DrawParticleOwnershipToggle();
+
 	if (weatherAware)
 		DrawCategoryWeatherToggle(a_category);
 
 	if (Effects11UI::BeginPropertyTable("##rows")) {
 		for (const auto* setting : a_rows)
-			DrawSettingRow(*setting, active && usable && !handedOff);
+			DrawSettingRow(*setting, active && usable && !handledByCS && !handedOff);
 		Effects11UI::EndPropertyTable();
 	}
 
@@ -922,6 +937,12 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 
 	ImGui::PopID();
 	ImGui::Spacing();
+}
+
+void Effects11Editor::DrawParticleOwnershipToggle()
+{
+	ImGui::Checkbox(T(TKEY("cs_particles"), "Let Community Shaders handle particles"), &globals::features::effects11.settings.IgnorePresetParticles);
+	Util::AddTooltip(T(TKEY("cs_particles_tip"), "Lights smoke, mist and waterfalls with the weather's own Effect Lighting colour, scaled to follow the preset's direct and ambient lighting intensities, instead of the preset's [PARTICLE] values."));
 }
 
 void Effects11Editor::DrawCategoryWeatherToggle(const std::string& a_category)
