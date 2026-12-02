@@ -391,6 +391,21 @@ void AddPointLighting(float3 positionWS, ParticleSurface surface, inout float3 l
 #	endif
 }
 
+void ApplyLinearLightingOutput(inout PS_OUTPUT psout)
+{
+#	if defined(ENABLE_LL)
+	if (!Permutation::RenderToUI || (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection)) {
+#		if !defined(ENVCUBE)
+		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SourceAlphaBlend)
+#		endif
+			psout.Color.w = pow(saturate(psout.Color.w), TransferFunctions::GAME_GAMMA);
+	}
+	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+		psout.Color.rgb = ColorManagement::WorkingToUI(psout.Color.rgb);
+#	endif
+	psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
+}
+
 PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
@@ -490,6 +505,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.w = grayScaleAlpha;
 #	endif
 
+#	if defined(EFFECTS11) && !defined(ENVCUBE) && !defined(GRAYSCALE_TO_COLOR) && !defined(GRAYSCALE_TO_ALPHA)
+	[branch] if (SharedData::enbSettings.EnableParticle)
+	{
+		psout.Color.xyz = Color::EffectMult(input.Color.xyz * ColorManagement::TextureToWorking(sourceColor.xyz) * ColorScale * SharedData::enbSettings.ParticleIntensity);
+		psout.Color.w = baseColor.w;
+		psout.Normal = float4(0, 1, 0, psout.Color.w);
+		ApplyLinearLightingOutput(psout);
+		return psout;
+	}
+#	endif
+
 	float3 propertyColor = 0.0;
 
 	float2 uv = FrameBuffer::GetDynamicResolutionUnadjustedScreenPosition(input.Position.xy * SharedData::BufferDim.zw);
@@ -519,17 +545,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	psout.Normal.w = baseColor.w;
 	psout.Normal.xyz = float3(0, 1, 0);
 
-#	if defined(ENABLE_LL)
-	if (!Permutation::RenderToUI || (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection)) {
-#		if !defined(ENVCUBE)
-		if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SourceAlphaBlend)
-#		endif
-			psout.Color.w = pow(saturate(psout.Color.w), TransferFunctions::GAME_GAMMA);
-	}
-	if (Permutation::RenderToUI && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
-		psout.Color.rgb = ColorManagement::WorkingToUI(psout.Color.rgb);
-#	endif
-	psout.Color.rgb = PreExposure::EncodeScene(psout.Color.rgb);
+	ApplyLinearLightingOutput(psout);
 	return psout;
 }
 #endif

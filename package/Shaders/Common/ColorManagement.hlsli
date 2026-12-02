@@ -14,11 +14,9 @@ namespace Color
 	static const float BRDFScale = 1.0;
 #	endif
 
-	/** @brief Gamma lighting pipelines (Linear Lighting off, or an Effects 11 preset) keep PBR material colors gamma 2.2 encoded. */
+	/** @brief Gamma lighting pipelines (Linear Lighting off) keep PBR material colors gamma 2.2 encoded. */
 #	if !defined(ENABLE_LL)
 	static const bool PBRMaterialIsGammaEncoded = true;
-#	elif defined(EFFECTS11)
-	static const bool PBRMaterialIsGammaEncoded = SharedData::enbSettings.Enable;
 #	else
 	static const bool PBRMaterialIsGammaEncoded = false;
 #	endif
@@ -41,6 +39,24 @@ namespace Color
 #	if defined(EFFECTS11)
 		if (SharedData::enbSettings.Enable)
 			color = pow(abs(color), SharedData::enbSettings.ColorPow);
+#	endif
+		return color;
+	}
+
+	float3 UndoEnbColorPow(float3 color)
+	{
+#	if defined(EFFECTS11)
+		if (SharedData::enbSettings.Enable)
+			color = pow(abs(color), rcp(max(SharedData::enbSettings.ColorPow, 1e-3)));
+#	endif
+		return color;
+	}
+
+	float3 PBRColorPow(float3 color)
+	{
+#	if defined(EFFECTS11)
+		if (SharedData::enbSettings.Enable)
+			color = pow(abs(color), SharedData::enbSettings.PBRColorPow);
 #	endif
 		return color;
 	}

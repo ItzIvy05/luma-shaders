@@ -269,6 +269,9 @@ public:
 	// Execute a technique sequence with ping-pong rendering
 	TechniqueSequenceResult ExecuteTechniqueSequence(const std::string& a_baseTechniqueName, ID3D11ShaderResourceView* a_input, TextureManager::Texture& a_output, TextureManager::Texture& a_temp);
 
+	/** @brief Renders every enabled technique of the sequence straight onto a_target with a_blendState. */
+	void ExecuteTechniquesOnto(const std::string& a_baseTechniqueName, ID3D11ShaderResourceView* a_input, ID3D11RenderTargetView* a_target, ID3D11BlendState* a_blendState);
+
 	/** @brief Renders a single technique into output. @return False when the effect or technique is missing or invalid and nothing was rendered. */
 	bool ExecuteTechnique(const std::string& techniqueName, TextureManager::Texture& output);
 
