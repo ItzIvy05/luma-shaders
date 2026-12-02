@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <optional>
 
 #define I18N_KEY_PREFIX "feature.screen_space_gi."
 
@@ -22,19 +21,20 @@ namespace
 
 	struct SSGIPreset
 	{
-		uint32_t numSlices;
 		uint32_t numSteps;
-		std::optional<int> resolutionMode;
-		bool enableBlur;
+		uint32_t sliceCount;
+		bool halfRes;
+		bool quarterRes;
 		bool enableGI;
+		bool enableSH;
 	};
 
 	constexpr std::array<SSGIPreset, 5> kSSGIPresets{ {
-		{ 1, 6, std::nullopt, true, false },
-		{ 10, 12, 2, true, true },
-		{ 4, 8, 1, true, true },
-		{ 4, 8, 0, true, true },
-		{ 8, 10, 0, true, true },
+		{ 6, 1, true, false, false, false },
+		{ 6, 1, false, true, true, false },
+		{ 8, 1, true, false, true, true },
+		{ 12, 2, false, false, true, true },
+		{ 16, 4, false, false, true, true },
 	} };
 	constexpr size_t kSSGICustomIndex = kSSGIPresets.size();
 
@@ -42,8 +42,7 @@ namespace
 	{
 		for (size_t i = 0; i < kSSGIPresets.size(); ++i) {
 			const auto& p = kSSGIPresets[i];
-			if (s.NumSlices == p.numSlices && s.NumSteps == p.numSteps && s.EnableBlur == p.enableBlur &&
-				s.EnableGI == p.enableGI && (!p.resolutionMode || *p.resolutionMode == s.ResolutionMode))
+			if (s.NumSteps == p.numSteps && s.SliceCount == p.sliceCount && s.HalfRes == p.halfRes && s.QuarterRes == p.quarterRes && s.EnableGI == p.enableGI && (!p.enableGI || s.EnableSH == p.enableSH))
 				return i;
 		}
 		return kSSGICustomIndex;
@@ -78,24 +77,33 @@ namespace
 		const auto option = static_cast<size_t>(std::clamp<float>(v, 0.0f, static_cast<float>(kSSGICustomIndex + 1)));
 		auto& s = SSGIRoot::Live();
 		s.Enabled = option != 0;
+		// SaveSettings writes userSettings, so Disabled and Custom must reach it too or the choice is lost on restart.
+		globals::features::screenSpaceGI.userSettings.Enabled = s.Enabled;
 
 		// Custom keeps the current values, so it re-enables without losing tuning.
 		if (option == 0 || option - 1 >= kSSGIPresets.size())
 			return;
 
 		const auto& preset = kSSGIPresets[option - 1];
-		s.NumSlices = preset.numSlices;
+		const bool needsReblur = preset.halfRes || preset.quarterRes;
 		s.NumSteps = preset.numSteps;
-		if (preset.resolutionMode)
-			s.ResolutionMode = *preset.resolutionMode;
-		s.EnableBlur = preset.enableBlur;
+		s.SliceCount = preset.sliceCount;
+		s.EnableREBLUR = s.EnableREBLUR || needsReblur;
+		s.HalfRes = preset.halfRes;
+		s.QuarterRes = preset.quarterRes;
 		s.EnableGI = preset.enableGI;
-		globals::features::screenSpaceGI.recompileFlag = true;
+		if (preset.enableGI)
+			s.EnableSH = preset.enableSH;
+		auto& ssgi = globals::features::screenSpaceGI;
+		ssgi.userSettings = ssgi.settings;
+		ssgi.recompileFlag = true;
+		ssgi.queuedResetHistory = true;
 	}
 
 	bool __stdcall IsSSGIEditable()
 	{
-		return NativeMenu::IsFeatureEditable(globals::features::screenSpaceGI.GetShortName());
+		auto& ssgi = globals::features::screenSpaceGI;
+		return !ssgi.appliedE11Overlay.active && NativeMenu::IsFeatureEditable(ssgi.GetShortName());
 	}
 }
 

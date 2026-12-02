@@ -13,6 +13,7 @@
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
+#include "Features/NRD.h"
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/Skylighting.h"
@@ -351,9 +352,22 @@ void Deferred::DeferredPasses()
 
 	auto& ssgi = globals::features::screenSpaceGI;
 	if (ssgi.loaded)
+		ssgi.RefreshE11Overlay();
+
+	auto& nrd = globals::features::nrd;
+	if (nrd.loaded) {
+		const bool ssgiDenoises = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableREBLUR;
+		const bool ssgiMultiBounce = ssgi.loaded && ssgi.settings.Enabled && ssgi.settings.EnableGI && ssgi.settings.EnableMultiBounce;
+		nrd.PrepareGuides(ssgiDenoises, ssgiMultiBounce);
+	}
+
+	if (ssgi.loaded) {
 		ssgi.DrawSSGI();
-	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
-	bool ssgi_hq_spec = ssgi.settings.EnableExperimentalSpecularGI;
+		ssgi.Composite();
+	}
+
+	auto ssgiOutput = ssgi.GetDiffuseOutputTexture();
+	auto ssgiSH1Output = ssgi.GetDiffuseSH1Texture();
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 
@@ -389,10 +403,10 @@ void Deferred::DeferredPasses()
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,  // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                 // t8  SkylightingProbeArray
 			masks2.SRV,                                                                           // t9  Masks2Texture (vertexAO in .x)
-			ssgi_ao,                                                                              // t10 SsgiAoTexture
-			ssgi_hq_spec ? nullptr : ssgi_y,                                                      // t11 SsgiYTexture
-			ssgi_hq_spec ? nullptr : ssgi_cocg,                                                   // t12 SsgiCoCgTexture
-			ssgi_hq_spec ? ssgi_gi_spec : nullptr,                                                // t13 SsgiSpecularTexture
+			ssgiOutput,                                                                           // t10 SsgiTexture / SH0
+			ssgiSH1Output,                                                                        // t11 SsgiSH1Texture
+			nullptr,                                                                              // t12
+			nullptr,                                                                              // t13
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                  // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                  // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
@@ -717,8 +731,11 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 		if (globals::features::skylighting.loaded)
 			defines.push_back({ "SKYLIGHTING", nullptr });
 
-		if (globals::features::screenSpaceGI.loaded)
+		if (globals::features::screenSpaceGI.loaded) {
 			defines.push_back({ "SSGI", nullptr });
+			if (globals::features::screenSpaceGI.settings.EnableSH && globals::features::screenSpaceGI.settings.EnableGI)
+				defines.push_back({ "SSGI_SH", nullptr });
+		}
 
 		if (globals::features::ibl.loaded)
 			defines.push_back({ "IBL", nullptr });
@@ -747,8 +764,11 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 		if (globals::features::dynamicCubemaps.loaded)
 			defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
 
-		if (globals::features::screenSpaceGI.loaded)
+		if (globals::features::screenSpaceGI.loaded) {
 			defines.push_back({ "SSGI", nullptr });
+			if (globals::features::screenSpaceGI.settings.EnableSH && globals::features::screenSpaceGI.settings.EnableGI)
+				defines.push_back({ "SSGI_SH", nullptr });
+		}
 
 		if (globals::features::ibl.loaded)
 			defines.push_back({ "IBL", nullptr });
