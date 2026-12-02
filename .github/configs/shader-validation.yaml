@@ -92,7 +92,7 @@ file_common_defines:
             - CLOUD_SHADOWS
             - WATER_EFFECTS
             - SSS
-            - PROCEDURAL_AURORA
+            - PROCEDURAL_NIGHT_SKY
         VSHADER:
             - IBL
             - SCREEN_SPACE_SHADOWS
@@ -105,7 +105,7 @@ file_common_defines:
             - CLOUD_SHADOWS
             - WATER_EFFECTS
             - SSS
-            - PROCEDURAL_AURORA
+            - PROCEDURAL_NIGHT_SKY
         CSHADER: []
     Particle.hlsl:
         PSHADER:
@@ -2186,7 +2186,7 @@ shaders:
                   - CLOUD_SHADOWS
                   - WATER_EFFECTS
                   - SSS
-                  - PROCEDURAL_AURORA
+                  - PROCEDURAL_NIGHT_SKY
               entries:
                   - entry: Sky:Pixel:8
                     defines:
@@ -2277,7 +2277,7 @@ shaders:
                   - CLOUD_SHADOWS
                   - WATER_EFFECTS
                   - SSS
-                  - PROCEDURAL_AURORA
+                  - PROCEDURAL_NIGHT_SKY
               entries:
                   - entry: Sky:Vertex:8
                     defines:

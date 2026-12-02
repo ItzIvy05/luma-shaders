@@ -3,6 +3,11 @@
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 
+#if defined(AURORA_SKY_LIGHT)
+#	include "Common/ColorManagement.hlsli"
+#	include "ProceduralNightSky/ProceduralNightSky.hlsli"
+#endif
+
 TextureCube<float4> EnvTexture : register(t0);
 RWTexture2D<sh2> IBLTexture : register(u0);
 
@@ -38,6 +43,10 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 		{
 			float3 rayDir = SphericalHarmonics::GetUniformSphereCellSample(uint2(az, ze), uint2(sx, sy), AXIS_SAMPLE_COUNT, AXIS_SUBSAMPLE_COUNT);
 			float3 color = EnvTexture.SampleLevel(LinearSampler, -rayDir, 0).xyz;
+#if defined(AURORA_SKY_LIGHT)
+			if (rayDir.z < 0.0)
+				color += ProceduralNightSky::EvaluateAurora(-rayDir) * SharedData::proceduralNightSkySettings.auroraLighting;
+#endif
 			sh2 sh = SphericalHarmonics::Evaluate(rayDir);
 			contributionR = SphericalHarmonics::Add(contributionR, SphericalHarmonics::Scale(sh, color.r * shFactor));
 			contributionG = SphericalHarmonics::Add(contributionG, SphericalHarmonics::Scale(sh, color.g * shFactor));

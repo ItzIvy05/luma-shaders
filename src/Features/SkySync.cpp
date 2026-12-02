@@ -9,6 +9,7 @@
 #define I18N_KEY_PREFIX "feature.sky_sync."
 
 #include "PhysicalSky.h"
+#include "ProceduralNightSky.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkySync::Settings,
@@ -487,7 +488,12 @@ void SkySync::ApplyLightColor(const RE::Sky* sky) const
 	};
 	const float sourceShare = shadowFader.sourceShare;
 	const RE::NiColor color = bodyLight(source) * sourceShare + bodyLight(target) * (1.0f - sourceShare);
-	globals::features::linearLighting.SetSunlightColor(sky->sun->light.get(), color * GetLightFactor(settings.DimSunlightUnderHorizon));
+	RE::NiColor light = color * GetLightFactor(settings.DimSunlightUnderHorizon);
+	const auto& masser = (*workingLightColors)[static_cast<size_t>(Caster::Masser)];
+	const auto& secunda = (*workingLightColors)[static_cast<size_t>(Caster::Secunda)];
+	const auto& moonlight = secunda.red + secunda.green + secunda.blue > masser.red + masser.green + masser.blue ? secunda : masser;
+	light += globals::features::proceduralNightSky.GetAuroraWorkingLight(light, moonlight);
+	globals::features::linearLighting.SetSunlightColor(sky->sun->light.get(), light);
 }
 
 float SkySync::GetHeightAboveHorizon(const RE::NiPoint3& dir) const

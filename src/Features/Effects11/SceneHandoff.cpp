@@ -4,7 +4,6 @@
 #include <nlohmann/json.hpp>
 
 #include "Features/Effects11.h"
-#include "Features/ProceduralAurora.h"
 #include "Globals.h"
 
 namespace E11Handoff
@@ -15,8 +14,8 @@ namespace E11Handoff
 			"ImageBasedLighting",
 			"CloudShadows",
 			"ExponentialHeightFog",
-			"ProceduralAurora",
-			"PhysicalSky"
+			"PhysicalSky",
+			"ScreenSpaceGI"
 		};
 
 		/** @brief An Effects 11 setting a feature replaces; an empty key covers its whole category. */
@@ -38,15 +37,14 @@ namespace E11Handoff
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogCurveMultiplier" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogColorFilter" },
 			E11Setting{ Feature::HeightFog, "ENVIRONMENT", "FogColorFilterAmount" },
-			E11Setting{ Feature::ProceduralAurora, "SKY", "AuroraBorealisIntensity" },
-			E11Setting{ Feature::ProceduralAurora, "SKY", "AuroraBorealisCurve" },
+			E11Setting{ Feature::SSGI, "SSAO_SSIL", {} },
+			E11Setting{ Feature::SSGI, "EFFECT", "EnableAmbientOcclusion" },
 		};
 
-		/** @brief Whether CS replaces this feature's E11 settings; a disabled procedural aurora leaves the vanilla ribbons on them. */
+		/** @brief Whether CS replaces this feature's E11 settings. */
 		bool ReplacesE11Settings(Feature feature)
 		{
-			return globals::features::effects11.IsHandedOff(feature) &&
-			       (feature != Feature::ProceduralAurora || globals::features::proceduralAurora.IsActive());
+			return globals::features::effects11.IsHandedOff(feature);
 		}
 	}
 

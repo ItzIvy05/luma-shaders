@@ -86,6 +86,15 @@ namespace Permutation
 		static const uint IsSecunda = (1 << 14);
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
+		static const uint IsStarField = (1 << 15);
+		static const uint IsGalaxyLayer = (1 << 16);
+#if defined(SNOW_COVER) && defined(PSHADER)
+		static const uint NoSnow = (1u << 25);
+		static const uint NoFoliageTint = (1u << 24);
+		static const uint SnowRooftop = (1u << 23);
+		static const uint SnowLODTree = (1u << 22);
+		static const uint SnowInactive = (1u << 21);
+#endif
 	}
 
 	namespace ExtraFeatureFlags

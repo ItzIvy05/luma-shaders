@@ -10,10 +10,6 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
-#if defined(PROCEDURAL_AURORA)
-#	include "ProceduralAurora/ProceduralAurora.hlsli"
-#endif
-
 #if defined(PROCEDURAL_SUN)
 #	include "ProceduralSun/ProceduralSun.hlsli"
 
@@ -66,6 +62,10 @@ struct VS_OUTPUT
 
 #if defined(HORIZFADE)
 	float TexCoord2: TEXCOORD2;
+#endif
+
+#if defined(HORIZFADE) && defined(PROCEDURAL_NIGHT_SKY)
+	float3 StarDirection: TEXCOORD7;
 #endif
 
 #if defined(TEX) || defined(DITHER) || defined(HORIZFADE)
@@ -184,6 +184,9 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.TexCoord2.x = saturate((1.0 / 17.0) * eyeHeightDelta);
 	vsout.Color.xyz = ColorManagement::SRGBToWorking(BlendColor[0].xyz) * VParams;
 	vsout.Color.w = BlendColor[0].w;
+#		if defined(PROCEDURAL_NIGHT_SKY)
+	vsout.StarDirection = input.Position.xyz;
+#		endif
 
 #	else  // MOONMASK HORIZFADE
 
@@ -279,6 +282,10 @@ cbuffer AlphaTestRefCB : register(b11)
 
 #	if defined(EFFECTS11) && (defined(CLOUDS) || defined(EFFECTS11_CELESTIAL_EXTINCTION) || defined(EFFECTS11_SKY_GRADIENT))
 #		include "Effects11/SkyScattering.hlsli"
+#	endif
+
+#	if defined(PROCEDURAL_NIGHT_SKY) && (defined(HORIZFADE) || (defined(DITHER) && !defined(TEX)))
+#		include "ProceduralNightSky/ProceduralNightSky.hlsli"
 #	endif
 
 #	ifdef HDR_OUTPUT
@@ -395,9 +402,6 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 skyScale = ColorManagement::SRGBToWorking(PParams.yyy);
 #	endif
 	float alphaTransmittance = 1.0;
-#	if defined(PROCEDURAL_AURORA) && defined(DITHER) && !defined(TEX)
-	float3 auroraColor = 0.0;  // kept for the physical sky dome, which replaces the vanilla gradient
-#	endif
 
 #	if defined(PS_CLOUDS)
 	float psCloudDist = 1e3f / 1.428e-2;
@@ -573,21 +577,6 @@ PS_OUTPUT main(PS_INPUT input)
 #				endif
 	psout.Color.xyz = skyGradientColor + skyScale;
 
-#				if defined(PROCEDURAL_AURORA)
-	// Drawn on the sky dome so stars, moons and clouds still draw over it. The gradient is taken outside the branch.
-	const float3 auroraDirection = normalize(input.WorldPosition.xyz);
-	const float auroraPixelAngle = length(fwidth(auroraDirection));
-	[branch] if (SharedData::proceduralAuroraSettings.Enabled && SharedData::proceduralAuroraSettings.Atmosphere.x > 0.0 && auroraDirection.z > -0.03)
-	{
-		auroraColor = ColorManagement::SRGBToWorking(ProceduralAurora::Render(auroraDirection, auroraPixelAngle));
-#					if defined(EFFECTS11)
-		[branch] if (SharedData::enbSettings.Enable)
-			auroraColor = pow(max(auroraColor, 0.0), SharedData::enbSettings.AuroraCurve) * SharedData::enbSettings.AuroraIntensity;
-#					endif
-		psout.Color.xyz += auroraColor;
-	}
-#				endif
-
 #				if defined(EFFECTS11)
 	// FixBlackCrush: multiplicative dither vanishes near black and bands dark skies, so fade to additive dither there
 	[branch] if (SharedData::enbSettings.Enable && SharedData::enbSettings.FixBlackCrush)
@@ -620,6 +609,23 @@ PS_OUTPUT main(PS_INPUT input)
 #			endif
 	psout.Color.xyz = float3(1.5, 1.5, 1.5) * (input.Color.xyz * baseColor.xyz + skyScale);
 	psout.Color.w = input.TexCoord2.x * (baseColor.w * input.Color.w);
+#			if defined(PROCEDURAL_NIGHT_SKY)
+	float3 starDirection = normalize(input.StarDirection);
+	float starPixelAngle = length(fwidth(starDirection));
+	bool proceduralNightSkyActive = SharedData::proceduralNightSkySettings.enabled && (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection));
+	bool proceduralStarField = proceduralNightSkyActive && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsStarField);
+	if (proceduralNightSkyActive && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsGalaxyLayer))
+		psout.Color.xyz *= SharedData::proceduralNightSkySettings.galaxyIntensity;
+	[branch] if (proceduralStarField)
+	{
+		float3 starTint = 1.5 * input.Color.xyz * input.Color.w;
+#				if defined(EFFECTS11)
+		if (SharedData::enbSettings.Enable)
+			starTint *= SharedData::enbSettings.StarsIntensity;
+#				endif
+		psout.Color = ProceduralNightSky::Shade(starDirection, normalize(input.WorldPosition.xyz), starPixelAngle, starTint, input.TexCoord2.x);
+	}
+#			endif
 #		else
 
 	float3 vertexColor = input.Color.xyz;
@@ -724,10 +730,6 @@ PS_OUTPUT main(PS_INPUT input)
 		float skyShadow = GetPhysSkyCloudShadow(skyViewDir, input.Position.xy);
 		float2 physSkyScreenUV = input.Position.xy * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;  // adjust for dynamic res
 		float3 physSkyColor = inReflection ? PhysSky::SampleSky(skyViewDir, skyShadow, PhysSky::SampSv) : PhysSky::SampleViewSky(skyViewDir, skyShadow, PhysSky::SampSv);
-#			if defined(PROCEDURAL_AURORA)
-		// Like stars and moons: attenuated by the atmosphere and added before volumetric clouds cover it
-		physSkyColor += auroraColor * PhysSky::SampleViewCelestialTr(skyViewDir, PhysSky::SampSv);
-#			endif
 		float3 skyColor = physSkyColor;
 		if (inReflection && ViewAtmosphere::ReflectionEnabled()) {
 			uint tailWidth, tailHeight;
@@ -793,6 +795,19 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #	endif
 
+#	if defined(PROCEDURAL_NIGHT_SKY) && defined(DITHER) && !defined(TEX)
+	float3 auroraView = normalize(input.WorldPosition.xyz);
+	[branch] if (inReflection && SharedData::proceduralNightSkySettings.auroraIntensity > 0.0 && auroraView.z > 0.0)
+	{
+		float3 aurora = ProceduralNightSky::EvaluateAurora(auroraView);
+#		if defined(PHYSICAL_SKY)
+		if (SharedData::physSkyData.enabled)
+			aurora *= PhysSky::SampleViewCelestialTr(auroraView, PhysSky::SampSv);
+#		endif
+		psout.Color.xyz += aurora;
+	}
+#	endif
+
 #	if defined(EXP_HEIGHT_FOG)
 	if (inReflection && SharedData::exponentialHeightFogSettings.enabled) {
 		float skyFogDistance = SharedData::CameraData.x;
@@ -834,7 +849,11 @@ PS_OUTPUT main(PS_INPUT input)
 
 #	if defined(ENABLE_LL)
 #		if (defined(TEX) || defined(HORIZFADE)) && !defined(MOONMASK) && !defined(CLOUDS)
-	if ((!Permutation::RenderToUI || inReflection) && !SharedData::physSkyData.enabled) {
+	bool linearizeAlpha = (!Permutation::RenderToUI || inReflection) && !SharedData::physSkyData.enabled;
+#			if defined(PROCEDURAL_NIGHT_SKY) && defined(HORIZFADE)
+	linearizeAlpha = linearizeAlpha && !proceduralStarField;
+#			endif
+	if (linearizeAlpha) {
 		psout.Color.w = pow(saturate(psout.Color.w), TransferFunctions::GAME_GAMMA);
 	}
 #		endif

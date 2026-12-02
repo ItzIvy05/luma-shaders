@@ -520,7 +520,7 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPo
 	float3 ambientColor = sceneAmbientColor * sceneLightingScale;
 
 #		if defined(EFFECTS11)
-	if (SharedData::enbSettings.Enable) {
+	if (SharedData::enbSettings.EnableParticle) {
 		dirColor = ShadowSampling::GetDirectionalLighting();
 		ambientColor = sceneAmbientColor;
 		dirColor *= SharedData::enbSettings.ParticleLightingInfluence;
@@ -578,7 +578,7 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPo
 		lightFadeMul = pow(lightFadeMul, TransferFunctions::GAME_GAMMA);
 #			endif
 #			if defined(EFFECTS11)
-		float pointScale = SharedData::enbSettings.Enable ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
+		float pointScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
 #			else
 		float pointScale = 1.0;
 #			endif
@@ -887,7 +887,7 @@ PS_OUTPUT main(PS_INPUT input)
 		bool inWorld = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld;
 
 #			if defined(EFFECTS11)
-		float clusteredPointScale = SharedData::enbSettings.Enable ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
+		float clusteredPointScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
 #			else
 		float clusteredPointScale = 1.0;
 #			endif
@@ -1064,10 +1064,6 @@ PS_OUTPUT main(PS_INPUT input)
 		blendedColor = lightColor.xyz;
 #	endif
 	}
-
-	// Hide vanilla aurora ribbons while the procedural aurora is on, even ones reloaded mid-frame
-	[branch] if (SharedData::proceduralAuroraSettings.Enabled && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsAurora))
-		discard;
 
 	float4 finalColor = float4(blendedColor, alpha);
 #	if defined(MULTBLEND_DECAL)

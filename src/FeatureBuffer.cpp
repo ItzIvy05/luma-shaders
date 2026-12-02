@@ -16,11 +16,13 @@
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
 #include "Features/PhysicalSky.h"
-#include "Features/ProceduralAurora.h"
+#include "Features/ProceduralNightSky.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
+#include "Features/ScreenSpaceGI.h"
 #include "Features/Skin.h"
 #include "Features/Skylighting.h"
+#include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
@@ -74,5 +76,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::rainRefraction.GetCommonBufferData(),
 		globals::features::viewAtmosphere.settings,
 		globals::features::proceduralSun.GetCommonBufferData(),
-		globals::features::proceduralAurora.GetCommonBufferData());
+		globals::features::proceduralNightSky.GetCommonBufferData(),
+		globals::features::screenSpaceGI.GetCommonBufferData(),
+		globals::features::snowCover.GetCommonBufferData(a_inWorld));
 }

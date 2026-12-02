@@ -25,7 +25,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
 #include "Features/PostProcessing.h"
-#include "Features/ProceduralAurora.h"
+#include "Features/ProceduralNightSky.h"
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
@@ -325,6 +325,8 @@ namespace GrassExtensions
 			// TruePBR marks converted grass properties with kMenuScreen.
 			state->SetGrassFlags(shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting),
 				shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen));
+			// native groups carry no scaled bound
+			state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowInactive);
 
 			// Grass meshes are rooted at the model origin, so the model bound's center sits about halfway up the mesh.
 			const auto& bound = pass->geometry->GetModelData().modelBound;
@@ -392,8 +394,11 @@ namespace WeatherExtensions
 			globals::features::skySync.ApplyMoonlightColors(sky);
 			if (globals::features::effects11.loaded)
 				globals::features::effects11.OnSkyUpdateColors(sky);
+			const RE::NiColor undimmedSunlight = sky->skyColor[RE::TESWeather::ColorTypes::kSunlight];
 			globals::features::skySync.OnSkyUpdateColors(sky);
-			globals::features::proceduralAurora.OnSkyUpdate(sky);
+			globals::features::proceduralNightSky.ApplyAuroraSunlight(sky, undimmedSunlight);
+			if (globals::features::effects11.loaded)
+				globals::features::effects11.FinishSkyUpdateColors(sky);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

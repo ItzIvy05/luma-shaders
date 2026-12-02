@@ -426,6 +426,13 @@ public:
 		ProjectedTextureIsSRGB = 1 << 12,
 		GrassPBR = 1 << 13,
 		IsSecunda = 1 << 14,
+		IsStarField = 1 << 15,
+		IsGalaxyLayer = 1 << 16,
+		SnowInactive = 1 << 21,
+		SnowLODTree = 1 << 22,
+		SnowRooftop = 1 << 23,
+		NoFoliageTint = 1 << 24,
+		NoSnow = 1 << 25,
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */

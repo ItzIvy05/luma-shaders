@@ -13,8 +13,8 @@ namespace E11Handoff
 		IBL,
 		CloudShadows,
 		HeightFog,
-		ProceduralAurora,
 		PhysicalSky,
+		SSGI,
 		Count
 	};
 

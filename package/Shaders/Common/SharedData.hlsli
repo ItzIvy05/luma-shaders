@@ -286,7 +286,8 @@ namespace SharedData
 		float FireIntensity;
 
 		float FireCurve;
-		float3 pad0;
+		float PBRColorPow;
+		float2 pad0;
 
 		float CloudsCurve;
 		float CloudsDesaturation;
@@ -306,7 +307,7 @@ namespace SharedData
 		float LightSpriteCurve;
 		float ProceduralSunHaloFalloff;
 		float ProceduralSunRadianceLimit;
-		float pad1;
+		uint EnableParticle;
 
 		float ParticleIntensity;
 		float ParticleLightingInfluence;
@@ -412,7 +413,7 @@ namespace SharedData
 		uint GameVolumetricRaysDisableDithering;
 		float2 GameVolumetricRaysPad0;
 
-		float3 GameVolumetricRaysLightScale;
+		float3 GameVolumetricRaysSunColor;
 		float GameVolumetricRaysCustomContribution;
 
 		float3 GameVolumetricRaysCustomColor;
@@ -621,24 +622,99 @@ namespace SharedData
 		float2 pad0;
 	};
 
-	struct ProceduralAuroraSettings
+	struct ProceduralNightSkySettings
 	{
-		float4 FringeColor;  // xyz: lower edge color, w: lower edge amount
-		float4 BodyColor;    // xyz: main curtain color, w: storm level of the current night (0..1)
-		float4 CrownColor;   // xyz: top color in display space, w: height where the top color starts
-		float Brightness;
-		float Time;  // animation clock (speed and night strength already applied)
-		float RayDetail;
-		float Softness;  // 0 crisp .. 1 soft and see-through
-		float FoldStrength;
-		float RayStrength;
-		float Seed;
-		uint Enabled;
-		float3 Atmosphere;        // x: vanilla aurora visibility (0..1), y: haze amount, z: nebula glow
-		float CurtainSize;        // curtain width and height relative to the default
-		float CurtainCount;       // curtains drawn, 1 .. 7; a fraction fades the last one in or out
-		float3 BodyDisplayColor;  // main curtain color in display space
+		uint enabled;
+		float starIntensity;
+		float starTwinkle;
+		float radianceLimit;
+
+		float3 auroraLowColor;
+		float auroraIntensity;
+
+		float3 auroraHighColor;
+		float auroraTime;
+
+		float auroraLighting;
+		float galaxyIntensity;
+		float galaxyDust;
+		uint galaxyProcedural;
+
+		float3 shootingStarHead;
+		float shootingStarIntensity;
+
+		float3 shootingStarTail;
+		float shootingStarWidth;
 	};
+
+	struct SSGISettings
+	{
+		uint Enabled;
+		uint EnableIL;
+		uint ReplaceAmbient;
+		float AOPower;
+		float ILSaturation;
+		float3 pad0;
+	};
+
+#if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
+	struct SnowCoverSettings
+	{
+		float Month;
+		float TimeSnowing;
+		float SnowingDensity;
+		float SeasonalAltitude;
+
+		uint EnableExpensiveFoliage;
+		float SnowHeightOffset;
+		uint2 pad;
+
+		float RooftopSnow;
+		float RooftopHeight;
+		float RooftopExposure;
+		uint rooftopPad;
+
+		uint EnableSnowCover;
+		uint AffectGrassTint;
+		uint AffectTreeTint;
+		float FoliageHeightOffset;
+
+		float UVScale;
+		float peakMainAngle;
+		float peakAltAngle;
+		float minAngle;
+
+		float maxAngle;
+		float mainSpec;
+		float altSpec;
+		float mapZscale;
+
+		float2 mapScale;
+		float2 mapOffset;
+
+		float4 Glint;
+		float4 MainTint;
+		float4 AltTint;
+
+		float BlendSmoothness;
+		float WeatherFadeStart;
+		float WeatherFadeEnd;
+		float ObjectFadeStart;
+
+		float ObjectFadeEnd;
+		float ObjectFadeAmount;
+		uint2 pad2;
+
+		uint FireMeltCount;
+		float FireMeltStrength;
+		float FireMeltRadiusScale;
+		uint pad3;
+		float4 FireMeltSpheres[8];
+		int2 LandscapeGridOrigin;
+		uint LandscapeGridWidth;
+		uint LandscapeMaterialMode;
+	};
+#endif
 
 	cbuffer FeatureData : register(b6)
 	{
@@ -666,7 +742,11 @@ namespace SharedData
 		RainRefractionSettings rainRefractionSettings;
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralSunSettings proceduralSunSettings;
-		ProceduralAuroraSettings proceduralAuroraSettings;
+		ProceduralNightSkySettings proceduralNightSkySettings;
+		SSGISettings ssgiSettings;
+#if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
+		SnowCoverSettings snowCoverSettings;
+#endif
 	};
 
 	Texture2D<float4> DepthTexture : register(t17);
