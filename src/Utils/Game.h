@@ -241,6 +241,13 @@ namespace Util
 	float GetBillboardHalfTan(const RE::NiAVObject* a_billboard, const RE::NiPoint3& a_viewer, float a_fallback);
 
 	bool IsInterior();
+	std::string_view GetCurrentWorldspaceEditorID();
+	bool IsObjectLODTree(const char* name, const RE::BSShaderProperty* property);
+	bool IsHarvestableFlora(RE::TESObjectREFR* a_ref);
+	float GetFractionalGameMonth(const RE::Calendar& calendar);
+	float GetPrecipitationIntensity(const RE::TESWeather* weather);
+	bool IsArchitecturalModel(const RE::TESModel* model);
+	bool IsPlacedFireCandidate(RE::TESBoundObject* a_base);
 
 	/** @brief Sun disc visibility in [0, 1] from its sky shader blend alpha; 0 when the sun is missing or hidden. */
 	float GetSunVisibility(const RE::Sun* a_sun);
@@ -262,6 +269,19 @@ namespace Util
 	 * @param y Output parameter for the cell Y coordinate.
 	 */
 	void WorldToCell(const RE::NiPoint3& worldPos, int32_t& x, int32_t& y);
+
+	inline constexpr float ExteriorCellSize = 4096.0f;
+
+	// Loaded Exterior Grid Origin Cell and Width
+	struct ExteriorGrid
+	{
+		int32_t originX;
+		int32_t originY;
+		uint32_t width;
+	};
+
+	[[nodiscard]] std::optional<ExteriorGrid> GetExteriorGrid();
+	[[nodiscard]] const RE::TESObjectLAND* GetLoadedLand(const ExteriorGrid& a_grid, uint32_t x, uint32_t y);
 
 	/**
 	 * @brief Derives inward-facing world-space frustum planes from a camera frustum and transform.

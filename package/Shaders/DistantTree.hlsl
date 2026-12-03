@@ -181,6 +181,17 @@ const static float DepthOffsets[16] = {
 #		include "PhysicalSky/Common.hlsli"
 #	endif
 
+#	if defined(SNOW_COVER)
+#		undef SNOW
+#		undef PROJECTED_UV
+#		undef SPARKLE
+#		define BASIC_SNOW_COVER
+#		if !defined(SampColorSampler)
+#			define SampColorSampler SampDiffuse
+#		endif
+#		include "SnowCover/SnowCover.hlsli"
+#	endif
+
 #	define LinearSampler SampDiffuse
 
 #	include "Common/ShadowSampling.hlsli"
@@ -279,6 +290,10 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #			endif
 
+#			if defined(SNOW_COVER)
+	SnowCover::ApplyDistantTreeSnow(baseColor.xyz, normal, input.WorldPosition.xyz, input.TexCoord.xy, TexDiffuse);
+#			endif
+
 	diffuseColor += directionalAmbientColor;
 
 	psout.Diffuse.xyz = diffuseColor * baseColor.xyz;
@@ -329,6 +344,10 @@ PS_OUTPUT main(PS_INPUT input)
 		diffuseColor *= PhysSky::SampleDirLightTr(SampShadowMaskSampler);
 		diffuseColor *= PhysSky::GetDirlightTransmittance(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust.xyz, SampShadowMaskSampler, true);
 	}
+#			endif
+
+#			if defined(SNOW_COVER)
+	SnowCover::ApplyDistantTreeSnow(baseColor.xyz, normal, input.WorldPosition.xyz, input.TexCoord.xy, TexDiffuse);
 #			endif
 
 	diffuseColor += directionalAmbientColor;

@@ -8,6 +8,8 @@
 
 namespace Util
 {
+	class HeightMap;
+
 	/**
 	 * @brief ID3DInclude handler resolving #include paths under Data\Shaders,
 	 *        shared by every HLSL compile call site in this codebase.
@@ -165,6 +167,9 @@ namespace Util
 	 * @return S_OK on success, or an error HRESULT.
 	 */
 	HRESULT LoadTextureFromFile(ID3D11Device* device, const std::filesystem::path& path, ID3D11Texture2D** outTex, ID3D11ShaderResourceView** outSRV);
+
+	bool LoadR8HeightMapFromDDS(const std::filesystem::path& path, HeightMap& map);
+	winrt::com_ptr<ID3D11ShaderResourceView> CreateConstantFloatTexture(ID3D11Device* device, float value, const char* name);
 
 	/**
 	 * @brief Get the current scene depth SRV, preferring terrain-blended depth when active.

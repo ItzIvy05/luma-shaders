@@ -78,5 +78,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::proceduralSun.GetCommonBufferData(),
 		globals::features::proceduralNightSky.GetCommonBufferData(),
 		globals::features::screenSpaceGI.GetCommonBufferData(),
-		globals::features::snowCover.GetCommonBufferData(a_inWorld));
+		globals::features::snowCover.GetCommonBufferData(a_inWorld),
+		globals::features::snowCover.ice.GetCommonBufferData());
 }

@@ -1,0 +1,158 @@
+[
+    {
+        "model": "architecture\\solitude\\clutter\\slighthousefire.nif",
+        "radius": 409.0
+    },
+    {
+        "model": "clutter\\common\\torchpermanent01.nif",
+        "radius": 32.0
+    },
+    {
+        "model": "clutter\\giant\\giantcampfire01burning.nif",
+        "radius": 321.0
+    },
+    {
+        "model": "clutter\\giant\\giantcampfire01burningnoland.nif",
+        "radius": 321.0
+    },
+    {
+        "model": "clutter\\woodfires\\campfire01burning.nif",
+        "radius": 80.0
+    },
+    {
+        "model": "clutter\\woodfires\\campfire01landburning.nif",
+        "radius": 80.0
+    },
+    {
+        "model": "clutter\\woodfires\\fireplacewood01burning.nif",
+        "radius": 66.0
+    },
+    {
+        "model": "dlc01\\effects\\dlc1falmervalleybrazierlight.nif",
+        "radius": 46.0
+    },
+    {
+        "model": "dlc02\\architecture\\ravenrock\\dlc2blacksmithforge01rr.nif",
+        "radius": 48.0
+    },
+    {
+        "model": "dlc02\\landscape\\dlc2firecrater02.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "dlc02\\landscape\\dlc2firecraterround.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "dlc02\\landscape\\dlc2fxflamingrockdebris01.nif",
+        "radius": 58.0
+    },
+    {
+        "model": "dlc02\\landscape\\dlc2fxflamingrockdebris02.nif",
+        "radius": 104.0
+    },
+    {
+        "model": "dlc02\\landscape\\trees\\dlc2treepineforestlogsm01flaming01.nif",
+        "radius": 125.0
+    },
+    {
+        "model": "effects\\bfxburningbeamanim.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "effects\\bfxburningbeamstatic.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "effects\\bfxfirevol01.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "effects\\bfxfirevolcorner.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "effects\\bfxfirevolcornerround.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "effects\\bfxfirevolcornerroundnofloor.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "effects\\c06fxfirebluewithembersheavy.nif",
+        "radius": 116.0
+    },
+    {
+        "model": "effects\\fxfire01new.nif",
+        "radius": 16.0
+    },
+    {
+        "model": "effects\\fxfire02new.nif",
+        "radius": 16.0
+    },
+    {
+        "model": "effects\\fxfiresovngarde.nif",
+        "radius": 94.0
+    },
+    {
+        "model": "effects\\fxfirewithembers01.nif",
+        "radius": 116.0
+    },
+    {
+        "model": "effects\\fxfirewithembers01_cheap.nif",
+        "radius": 34.0
+    },
+    {
+        "model": "effects\\fxfirewithembers01_lite.nif",
+        "radius": 78.0
+    },
+    {
+        "model": "effects\\fxfirewithembers02.nif",
+        "radius": 88.0
+    },
+    {
+        "model": "effects\\fxfirewithembers02toggle.nif",
+        "radius": 88.0
+    },
+    {
+        "model": "effects\\fxfirewithembersheavytoggle.nif",
+        "radius": 98.0
+    },
+    {
+        "model": "effects\\fxfirewithemberslogs01.nif",
+        "radius": 116.0
+    },
+    {
+        "model": "effects\\mgmagicfirepillar01.nif",
+        "radius": 512.0
+    },
+    {
+        "model": "effects\\mgmagicfirepillarsmall.nif",
+        "radius": 236.0
+    },
+    {
+        "model": "furniture\\blacksmithforgemarker.nif",
+        "radius": 48.0
+    },
+    {
+        "model": "furniture\\blacksmithforgemarkerwr.nif",
+        "radius": 48.0
+    },
+    {
+        "model": "furniture\\blacksmithingskyforgemarker.nif",
+        "radius": 48.0
+    },
+    {
+        "model": "furniture\\smeltermarker.nif",
+        "radius": 227.0
+    },
+    {
+        "model": "magic\\fxfirepillar01.nif",
+        "radius": 119.0
+    },
+    {
+        "model": "weapons\\torch\\torch.nif",
+        "radius": 26.0
+    }
+]

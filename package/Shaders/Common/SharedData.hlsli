@@ -716,6 +716,27 @@ namespace SharedData
 	};
 #endif
 
+#if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
+	struct IceCoverSettings
+	{
+		uint LakeCount;
+		float Hours;
+		float RefreezeHours;
+		float Opacity;
+
+		int2 Origin;
+		int2 LandOrigin;
+
+		uint LandSize;
+		float3 pad;
+
+		float4 LakeBounds[16];
+		float4 LakeHeights[4];
+		// river shelf depth, below zero a still lake that freezes over
+		float4 LakeShelves[4];
+	};
+#endif
+
 	cbuffer FeatureData : register(b6)
 	{
 		GrassLightingSettings grassLightingSettings;
@@ -746,6 +767,7 @@ namespace SharedData
 		SSGISettings ssgiSettings;
 #if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
 		SnowCoverSettings snowCoverSettings;
+		IceCoverSettings iceCoverSettings;
 #endif
 	};
 
@@ -778,6 +800,35 @@ namespace SharedData
 	{
 		float depth = GetDepth(uv);
 		return GetScreenDepth(depth);
+	}
+
+	static const float WaterBlendWidth = 0.25;
+	static const float WaterBlendRange = 128.0;
+
+	float4 GetWaterTile(int2 cellInt)
+	{
+		float4 waterData = float4(1.0, 1.0, 1.0, -2147483648);
+		[flatten] if (all(cellInt >= 0) && all(cellInt < 5))
+			waterData = WaterData[cellInt.x + cellInt.y * 5];
+		return waterData;
+	}
+
+	float4 BlendWaterData(int2 cellInt, float2 cellFrac, float z)
+	{
+		const int2 side = int2(cellFrac.x < 0.5 ? -1 : 1, cellFrac.y < 0.5 ? -1 : 1);
+		const float2 edge = 0.5 - 0.5 * smoothstep(0.0, WaterBlendWidth, min(cellFrac, 1.0 - cellFrac));
+		const float4 weights = float4((1.0 - edge.x) * (1.0 - edge.y), edge.x * (1.0 - edge.y), (1.0 - edge.x) * edge.y, edge.x * edge.y);
+
+		const float4 own = GetWaterTile(cellInt);
+		const float4 acrossX = GetWaterTile(cellInt + int2(side.x, 0));
+		const float4 acrossY = GetWaterTile(cellInt + int2(0, side.y));
+		const float4 acrossXY = GetWaterTile(cellInt + side);
+
+		const float4 above = clamp(z - float4(own.w, acrossX.w, acrossY.w, acrossXY.w), -WaterBlendRange, WaterBlendRange);
+		const float ownAbove = z - own.w;
+		const float blendedAbove = dot(weights, above) + saturate(2.0 * weights.x - 1.0) * (ownAbove - above.x);
+		const float3 color = own.xyz * weights.x + acrossX.xyz * weights.y + acrossY.xyz * weights.z + acrossXY.xyz * weights.w;
+		return float4(color, z - blendedAbove);
 	}
 
 	// Returns water data for the tile containing worldPosition (camera-relative XY).

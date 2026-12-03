@@ -25,6 +25,7 @@ struct ScreenSpaceGI;
 struct ScreenSpaceShadows;
 struct Skylighting;
 struct SnowCover;
+struct SnowDeformation;
 struct TerrainVariation;
 struct SkySync;
 struct SubsurfaceScattering;
@@ -126,6 +127,7 @@ namespace globals
 		extern ScreenSpaceShadows screenSpaceShadows;
 		extern Skylighting skylighting;
 		extern SnowCover snowCover;
+		extern SnowDeformation snowDeformation;
 		extern TerrainVariation terrainVariation;
 		extern SkySync skySync;
 		extern SubsurfaceScattering subsurfaceScattering;

@@ -341,6 +341,37 @@ namespace Util
 		return result;
 	}
 
+	inline bool IsSinglePathComponent(std::string_view name)
+	{
+		return !name.empty() && name.find_first_of("/\\:") == std::string_view::npos && name != "." && name != "..";
+	}
+
+	inline std::filesystem::path JoinRelativePath(const std::filesystem::path& base, const std::filesystem::path& path)
+	{
+		if (path.is_absolute() || path.has_root_path()) {
+			throw std::invalid_argument("Path must be relative");
+		}
+		for (const auto& part : path) {
+			if (part == "..") {
+				throw std::invalid_argument("Parent path components are not allowed");
+			}
+		}
+		return base / path;
+	}
+
+	// trimmed non-empty lines, # starts a comment
+	inline void ReadConfigLines(std::istream& stream, std::vector<std::string>& lines)
+	{
+		std::string line;
+		while (std::getline(stream, line)) {
+			line = line.substr(0, line.find('#'));
+			const auto begin = line.find_first_not_of(" \t\r\n");
+			if (begin != std::string::npos) {
+				lines.push_back(line.substr(begin, line.find_last_not_of(" \t\r\n") - begin + 1));
+			}
+		}
+	}
+
 	namespace FileSystem
 	{
 		/**

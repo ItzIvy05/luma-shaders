@@ -37,6 +37,7 @@
 #include "Features/SkySync.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
+#include "Features/SnowDeformation.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -265,6 +266,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::screenSpaceGI,
 		&globals::features::skylighting,
 		&globals::features::snowCover,
+		&globals::features::snowDeformation,
 		&globals::features::skySync,
 		&globals::features::terrainBlending,
 		&globals::features::terrainHelper,
