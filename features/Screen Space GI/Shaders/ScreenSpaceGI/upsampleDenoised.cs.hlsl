@@ -30,7 +30,7 @@ RWTexture2D<float4> outSH1 : register(u1);
 	const float3 normal = GBuffer::DecodeNormal(srcNormal[dtid]);
 	const int2 halfMax = int2((uint2(FrameDim) + 1u) >> 1) - 1;
 	const int2 base = int2(dtid >> 1);
-	// half texel t was traced at full pixel 2t, so even pixels hit a sample exactly
+	// half texel t was traced at the nearest pixel of block t (LowResPixel)
 	const float2 frac = float2(dtid & 1u) * 0.5;
 
 	float4 sh0 = 0;
@@ -46,7 +46,7 @@ RWTexture2D<float4> outSH1 : register(u1);
 		[unroll] for (int x = 0; x < 2; x++)
 		{
 			const int2 tap = min(base + int2(x, y), halfMax);
-			const uint2 src = uint2(tap) * 2u;
+			const uint2 src = LowResPixel(srcWorkingDepth, uint2(tap));
 			const float depthDiff = abs(srcWorkingDepth[src] - depth) / depth;
 			const float bilinear = (x == 0 ? 1.0 - frac.x : frac.x) * (y == 0 ? 1.0 - frac.y : frac.y);
 			const float normalWeight = pow(saturate(dot(GBuffer::DecodeNormal(srcNormal[src]), normal)), 8.0);

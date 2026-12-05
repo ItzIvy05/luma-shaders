@@ -1193,8 +1193,11 @@ void ScreenSpaceGI::DrawSSGI()
 		if (tracedLowRes) {
 			TracyD3D11Zone(globals::state->tracyCtx, "SSGI - Half Res Guides");
 
-			std::array<ID3D11ShaderResourceView*, 3> guideSRVs = { nrdSvc.GetViewZSRV(), nrdSvc.GetNormalRoughnessSRV(), nrdSvc.GetMotionVectorSRV() };
+			std::array<ID3D11ShaderResourceView*, 4> guideSRVs = { nrdSvc.GetViewZSRV(), nrdSvc.GetNormalRoughnessSRV(), nrdSvc.GetMotionVectorSRV(), texWorkingDepth->srv.get() };
 			std::array<ID3D11UnorderedAccessView*, 3> guideUAVs = { texHalfViewZ->uav.get(), texHalfNormalRoughness->uav.get(), texHalfMV->uav.get() };
+			// the guide pick reads frame size and near plane like the trace did
+			context->CSSetConstantBuffers(1, 1, &cb);
+			context->CSSetConstantBuffers(5, 1, &sharedDataBuf);
 			context->CSSetShaderResources(0, (uint)guideSRVs.size(), guideSRVs.data());
 			context->CSSetUnorderedAccessViews(0, (uint)guideUAVs.size(), guideUAVs.data(), nullptr);
 			context->CSSetShader(downsampleGuidesCompute.get(), nullptr, 0);

@@ -207,10 +207,11 @@ void IntegrateBitfield(
 #if defined(DYNAMIC_CUBEMAPS)
 float3 SampleDiffuseFallbackCubemap(float3 worldPos, float3 worldNormal, float3 worldDir, float3 iblRatio)
 {
-	float3 envSampleRaw = EnvTexture.SampleLevel(samplerLinearClamp, worldDir, SSGI_FALLBACK_MIP);
-
+	// interior misses take the cell's directional ambient
 	[branch] if (SharedData::InInterior)
-		return ColorManagement::SceneToLinear(envSampleRaw);
+		return ColorManagement::SceneToLinear(Color::Ambient(max(0, SharedData::GetAmbient(worldDir))));
+
+	float3 envSampleRaw = EnvTexture.SampleLevel(samplerLinearClamp, worldDir, SSGI_FALLBACK_MIP);
 
 	float3 envColor = envSampleRaw;
 
@@ -461,10 +462,10 @@ void CalculateGI(
 	const float2 frameScale = FrameDim * RcpTexDim;
 
 #if defined(SSGI_LOWRES)
-	// half res denoise: one fixed pixel per 2x2 block, written densely to the half res reblur input
-	uint2 pxCoord = dtid * 2u;
-	if (any(pxCoord >= uint2(FrameDim)))
+	// half res denoise: the nearest pixel of each 2x2 block, written densely to the half res reblur input
+	if (any(dtid * 2u >= uint2(FrameDim)))
 		return;
+	uint2 pxCoord = LowResPixel(srcWorkingDepth, dtid);
 	uint2 outCoord = dtid;
 #elif defined(SSGI_QUARTER)
 	// Trace one pixel per 2x2 block. Cycle through all four phases so REBLUR's
