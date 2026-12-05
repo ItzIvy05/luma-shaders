@@ -16,7 +16,8 @@ ControlPoint main(PatchConstants constants, float3 bary : SV_DomainLocation, con
 	precise float raise = BlanketAt(windowPosition);
 	precise float field = SampleField(windowPosition);
 	uint kind = FieldKind(windowPosition);
-	precise float displacement = CameraDuck(cameraRelative, SnowSurface(raise, field, kind));
+	precise float surface = SnowSurface(raise, field, kind);
+	precise float displacement = CameraDuck(cameraRelative, surface);
 	precise float4 displacedPosition = DisplaceClipPosition(clipPosition, displacement);
 	output.Position = displacedPosition;
 
@@ -36,7 +37,12 @@ ControlPoint main(PatchConstants constants, float3 bary : SV_DomainLocation, con
 	output.WorldPosition.z += displacement;
 	output.PreviousWorldPosition.z += displacement;
 	float pressed = saturate(-field * (1.0 / PackedSnowDepth));
-	output.LandBlendWeights2.z = kind == SURFACE_SNOW ? pressed : -pressed * SurfaceWetness[kind];
+	// snow left over the ground, gone once the blanket under a print has melted (Lighting.hlsl)
+	float snowDepth = BlanketParams.z > 0.5 && kind == SURFACE_SNOW ? surface : 0.0;
+	// packed snow needs snow left under it
+	float packed = BlanketParams.z > 0.5 ? saturate(snowDepth * (1.0 / PackedSnowDepth)) : 1.0;
+	output.LandBlendWeights2.z = kind == SURFACE_SNOW ? pressed * packed : -pressed * SurfaceWetness[kind];
+	output.WorldPosition.w = 1.0 + snowDepth;
 
 	float2 gradient = 0.0;
 	[branch] if (ActivityAt(windowPosition) > 0.0)

@@ -728,12 +728,20 @@ namespace SharedData
 		int2 LandOrigin;
 
 		uint LandSize;
-		float3 pad;
+		// distant water freezes from the seasonal snow line, the sea never does
+		uint FarIce;
+		float SeaHeight;
+		float pad;
+
+		// one bit per land map block, set once the block holds the cell the grid has there
+		uint4 ValidBlocks[2];
 
 		float4 LakeBounds[16];
 		float4 LakeHeights[4];
 		// river shelf depth, below zero a still lake that freezes over
 		float4 LakeShelves[4];
+		// how far the lake's water reaches above and below its height
+		float4 LakeLevels[4];
 	};
 #endif
 

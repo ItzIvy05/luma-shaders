@@ -115,10 +115,16 @@ void State::UpdateSkyShaderPermutation(RE::BSRenderPass* a_pass)
 void State::UpdateEffectShaderPermutation(RE::BSRenderPass* a_pass)
 {
 	constexpr auto isAurora = static_cast<uint32_t>(ExtraShaderDescriptors::IsAurora);
-	permutationData.ExtraShaderDescriptor &= ~isAurora;
+	constexpr auto placedEffect = static_cast<uint32_t>(ExtraShaderDescriptors::PlacedEffect);
+	permutationData.ExtraShaderDescriptor &= ~(isAurora | placedEffect);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+	// river foam and rapids are placed statics, ice cover hides them where it freezes over (Effect.hlsl)
+	const auto* reference = a_pass->geometry->GetUserData();
+	const auto* base = reference ? reference->GetBaseObject() : nullptr;
+	if (base && (base->Is(RE::FormType::MovableStatic) || base->Is(RE::FormType::Static)))
+		permutationData.ExtraShaderDescriptor |= placedEffect;
 	if (!(currentVertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::EffectShaderFlags::SkyObject)))
 		return;
 

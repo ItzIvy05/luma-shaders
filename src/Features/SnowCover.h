@@ -60,13 +60,17 @@ public:
 
 	bool HasShaderDefine(RE::BSShader::Type type) override
 	{
-		return type == RE::BSShader::Type::Lighting || type == RE::BSShader::Type::Grass || type == RE::BSShader::Type::DistantTree || type == RE::BSShader::Type::Water;
+		return type == RE::BSShader::Type::Lighting || type == RE::BSShader::Type::Grass || type == RE::BSShader::Type::DistantTree || type == RE::BSShader::Type::Water || type == RE::BSShader::Type::Effect;
 	}
 
 	/** @brief Snow coverage from 0 (bare) to 1 (fully covered) at a world position, from altitude, season and current snowfall. */
 	float SnowAmountAt(const RE::NiPoint3& a_position) const;
 	/** @brief Seasonal snow from 0 to 1 at a world position, without the snowfall term, or nothing when Snow Cover is off for this worldspace. */
 	std::optional<float> SeasonalSnowAt(const RE::NiPoint3& a_position) const;
+	/** @brief Seasonal snow at a world position at the height of summer, so snow that never melts. */
+	std::optional<float> SummerSnowAt(const RE::NiPoint3& a_position) const;
+	/** @brief The peak winter month or the one before it. */
+	bool IsPeakWinter() const;
 	std::string GetDisplayName() override { return T("feature.snow_cover.name", "Winter Cover"); }
 	std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override
 	{

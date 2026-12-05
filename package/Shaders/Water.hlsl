@@ -1238,6 +1238,17 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 normal = waterData.normal;
 
+	// the ice is worked out once where it is drawn, the water under it lies still so reflection and refraction take a flat normal
+#			if defined(SNOW_COVER) && !(defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0)) && (defined(UNDERWATER) || !defined(VC))
+#				define ICE_SURFACE
+#				if defined(UNDERWATER)
+	const IceCover::Surface ice = IceCover::GetSurface(input.WPosition.xyz, float3(0.0, 0.0, -1.0), GetIceFlow(input), Normals01Sampler);
+#				else
+	const IceCover::Surface ice = IceCover::GetSurface(input.WPosition.xyz, viewDirection, GetIceFlow(input), Normals01Sampler);
+#				endif
+	normal = normalize(lerp(normal, float3(0.0, 0.0, 1.0), IceCover::GetAlpha(ice)));
+#			endif
+
 #			if defined(SKYLIGHTING)
 	sh2 specularLobe = SphericalHarmonics::FauxSpecularLobe(normal, -viewDirection, 0.0);
 	float skylightingSpecular = Skylighting::EvaluateSpecular(skylightingSH, specularLobe, Skylighting::GetFadeOutFactor(input.WPosition.xyz));
@@ -1358,8 +1369,8 @@ PS_OUTPUT main(PS_INPUT input)
 #				if defined(UNDERWATER)
 	float3 finalSpecularColor = lerp(ShallowColor.xyz, specularColor, 0.5);
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * ((1 - fresnel) * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
-#					if defined(SNOW_COVER)
-	finalColor = IceCover::ApplyUnderwater(input.WPosition.xyz, GetIceFlow(input), Normals01Sampler, finalColor);
+#					if defined(ICE_SURFACE)
+	finalColor = IceCover::ApplyUnderwater(ice, finalColor);
 #					endif
 	// Add ripple and splash color effects for underwater
 #					if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
@@ -1467,8 +1478,8 @@ PS_OUTPUT main(PS_INPUT input)
 		finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
 	}
 
-#						if defined(SNOW_COVER) && !defined(LOD)
-	IceCover::Apply(input.WPosition.xyz, viewDirection, specularColor, dirShadow, GetIceFlow(input), Normals01Sampler, finalColorPreFog, waterOpacity);
+#						if defined(ICE_SURFACE)
+	IceCover::Apply(ice, input.WPosition.xyz, viewDirection, specularColor, dirShadow, Normals01Sampler, finalColorPreFog, waterOpacity);
 #						endif
 
 #						if defined(PHYSICAL_SKY)

@@ -1,26 +1,82 @@
 namespace IceCover
 {
+	// placed water every 32 units in w, every fourth texel a land vertex 128 units apart with its height in x and slope in yz, wrapped around the world one cell to a block (IceCover::UploadLand)
+	Texture2D<float4> LandHeights : register(t108);
+
+	static const float LandSpacing = 128.0;
+	static const int WaterScale = 4;
+	static const float WaterSpacing = LandSpacing / WaterScale;
+	static const float NoLand = -1.0e6;
+	static const int BlockVertices = 32;
+	static const int BlockTexels = BlockVertices * WaterScale;
+
+	int GetWaterSize()
+	{
+		return int(SharedData::iceCoverSettings.LandSize) * WaterScale;
+	}
+
+	// where the grid's corner lies in the wrapped map
+	uint2 GetLandWrap()
+	{
+		const int size = GetWaterSize();
+		const int2 wrap = SharedData::iceCoverSettings.LandOrigin * WaterScale % size;
+		return uint2(wrap + size * int2(wrap < 0));
+	}
+
+	// a texel of the loaded grid counted from its corner, callers keep it inside the grid, NoLand while its cell's block is still being built
+	float4 LoadLand(int2 texel)
+	{
+		const uint size = uint(GetWaterSize());
+		uint2 stored = uint2(texel) + GetLandWrap();
+		stored -= size * uint2(stored >= size);
+		const uint2 block = stored / uint(BlockTexels);
+		const uint index = block.y * (SharedData::iceCoverSettings.LandSize / uint(BlockVertices)) + block.x;
+		if (((SharedData::iceCoverSettings.ValidBlocks[index >> 7][(index >> 5) & 3] >> (index & 31)) & 1) == 0)
+			return NoLand;
+		return LandHeights.Load(int3(stored, 0));
+	}
+
+	// highest placed water at the four water texels around this point, the rivers and ponds the cell water height misses, traced from their meshes
+	float GetPlacedWater(float2 position, SamplerState gatherSampler)
+	{
+		const int size = GetWaterSize();
+		const int2 texel = int2(floor(position / WaterSpacing)) - SharedData::iceCoverSettings.LandOrigin * WaterScale;
+		if (any(texel < 0) || any(texel >= size - 1))
+			return NoLand;
+		const float4 water = float4(LoadLand(texel).w, LoadLand(texel + int2(1, 0)).w, LoadLand(texel + int2(0, 1)).w, LoadLand(texel + int2(1, 1)).w);
+		return max(max(water.x, water.y), max(water.z, water.w));
+	}
+
+#if !defined(ICE_COVER_LAND_ONLY)
 	// break map packs the minute a spot broke in the high 24 bits and the hit strength in the low 8
 	Texture2D<uint> BreakMap : register(t75);
 	// baked at load: slice 0 shard centre offset, edge distance and random, slice 1 snow drift field, slice 2 ice haze and normal xy, slice 3 distance to the crack centre lines, their strength and the way to them
 	Texture2DArray<float4> DetailMap : register(t107);
-	// rgb wind blown snow, alpha crack network
-	Texture2D<float4> SnowCrackTexture : register(t104);
-	// world height of every loaded land vertex, 128 units apart (IceCover::UpdateLand)
-	Texture2D<float> LandHeights : register(t108);
 
-	static const float LandSpacing = 128.0;
-	static const float NoLand = -1.0e6;
 	// fast reaches keep this much of the shelf, matches FastShelf in IceCover.cpp
 	static const float FastShelf = 0.35;
-	// shards along the shelf edge open between this fraction of the shelf and all of it, so the edge breaks along them
+	// the shelf edge wanders with the shore noise between this fraction of the shelf and all of it, the shards along it break off one by one
 	static const float ShelfJitter = 0.7;
+	static const float ShardBreakup = 0.25;
+	// new ice at the shelf edge is thin and clear, it thickens and takes snow over this fraction of the shelf
+	static const float ThinEdge = 0.25;
+	static const float ThinOpacity = 0.35;
+	// the cut face of thin shelf ice is a faint lip
+	static const float ShelfLip = 0.35;
 	// open shards this much deeper than the shelf can still show the cut face of the ice beside them
 	static const float ShelfReach = 16.0;
+	// the ice fades in over this many units out from the waterline, the noise widens or narrows it so the edge is ragged
+	static const float ShoreFeather = 64.0;
+	static const float ShoreJitter = 0.5;
+	static const float ShoreNoiseTile = 2048.0;
+	// beds flatter than this are not a bank
+	static const float MinShoreSlope = 0.01;
 
 	static const int MapSize = 512;
 	static const float TexelSize = 16.0;
-	static const float HeightTolerance = 64.0;
+	// ice lies on water at the lake's own level and fades out a few units past it, so a tilted mesh at a falls never shows its triangles
+	static const float LevelFull = 1.0;
+	static const float LevelFade = 4.0;
 	static const float OpenFraction = 0.5;
 	// past the last mip, so a sample returns the texture average
 	static const float MeanLevel = 16.0;
@@ -33,11 +89,12 @@ namespace IceCover
 	static const float3 SubmergedColor = float3(0.03, 0.06, 0.07);
 
 	static const float IceTileSize = 768.0;
-	static const float SnowTileSize = 320.0;
 	static const float OldCrackTileSize = 1400.0;
+	// core of an old crack in slice 3 units, the art above 0.6 alpha lies within 0.8 texels of its line
+	static const float OldCrackWidth = 0.2;
 	static const float2 WindDirection = float2(0.6, 0.8);
 	static const float2 DriftScale = float2(1.0 / 1100.0, 1.0 / 260.0);
-	static const float DriftCells = 8.0;
+	static const float DriftCells = 32.0;
 	static const float DriftLimit = 0.57;
 	static const float DriftContrast = 6.0;
 	static const float DriftGrain = 3.0;
@@ -45,6 +102,14 @@ namespace IceCover
 	static const float DustLimit = 0.47;
 	static const float DustGrain = 0.05;
 	static const float DustAmount = 0.3;
+	// two value noise octaves fitted to the dawnguard snow art they replace: luminance std 0.041, falls to 1/e over 6.9 units
+	static const float2 SnowGrainSize = float2(10.0, 3.0);
+	static const float SnowGrainDetail = 0.5;
+	static const float SnowGrainScale = 0.168;
+	static const uint2 SnowGrainSalt = uint2(0x5A1, 0x1D3);
+	// that art's mean luminance and its colour over it
+	static const float SnowMean = 0.498;
+	static const float3 SnowTint = float3(0.902, 1.015, 1.142);
 
 	static const float IceF0 = 0.018;
 	static const float IceRoughness = 0.04;
@@ -118,8 +183,10 @@ namespace IceCover
 		float crack;
 		float wall;
 		float wallDepth;
+		float shore;
 		float floe;
 		float skin;
+		float grain;
 		float2 tilt;
 		float2 position;
 	};
@@ -138,39 +205,78 @@ namespace IceCover
 		{
 			const float4 bounds = SharedData::iceCoverSettings.LakeBounds[i];
 			const float height = SharedData::iceCoverSettings.LakeHeights[i >> 2][i & 3];
-			if (all(position.xy >= bounds.xy) && all(position.xy <= bounds.zw) && abs(position.z - height) < HeightTolerance)
+			const float level = SharedData::iceCoverSettings.LakeLevels[i >> 2][i & 3];
+			if (all(position.xy >= bounds.xy) && all(position.xy <= bounds.zw) && abs(position.z - height) < level + LevelFade)
 				return int(i);
 		}
 		return -1;
 	}
 
-	// terrain under the water, split into the same alternating triangles the engine builds land from (TES::GetLandHeight)
-	float GetLandHeight(float2 position)
+	// whole on the lake's own level, gone a few units past it
+	float GetLevelFade(float z, int lake)
+	{
+		const float height = SharedData::iceCoverSettings.LakeHeights[lake >> 2][lake & 3];
+		const float level = SharedData::iceCoverSettings.LakeLevels[lake >> 2][lake & 3];
+		return 1.0 - smoothstep(level + LevelFull, level + LevelFade, abs(z - height));
+	}
+
+	// terrain under the water: its height on the same alternating triangles the engine builds land from (TES::GetLandHeight), its slope smooth across them
+	float3 GetLandPlane(float2 position)
 	{
 		const float2 local = position / LandSpacing - float2(SharedData::iceCoverSettings.LandOrigin);
 		const float2 corner = floor(local);
 		const int2 texel = int2(corner);
 		if (any(texel < 0) || any(texel >= int(SharedData::iceCoverSettings.LandSize) - 1))
-			return NoLand;
+			return float3(NoLand, 0.0, 0.0);
 		const float2 f = local - corner;
-		const float h00 = LandHeights.Load(int3(texel, 0));
-		const float h10 = LandHeights.Load(int3(texel + int2(1, 0), 0));
-		const float h01 = LandHeights.Load(int3(texel + int2(0, 1), 0));
-		const float h11 = LandHeights.Load(int3(texel + int2(1, 1), 0));
+		const float4 h00 = LoadLand(texel * WaterScale);
+		const float4 h10 = LoadLand((texel + int2(1, 0)) * WaterScale);
+		const float4 h01 = LoadLand((texel + int2(0, 1)) * WaterScale);
+		const float4 h11 = LoadLand((texel + int2(1, 1)) * WaterScale);
+		const float2 slope = lerp(lerp(h00.yz, h10.yz, f.x), lerp(h01.yz, h11.yz, f.x), f.y);
 		if (((texel.x + texel.y) & 1) == 0) {
 			if (f.x > f.y)
-				return h00 + f.x * (h10 - h00) + f.y * (h11 - h10);
-			return h00 + f.y * (h01 - h00) + f.x * (h11 - h01);
+				return float3(h00.x + f.x * (h10.x - h00.x) + f.y * (h11.x - h10.x), slope);
+			return float3(h00.x + f.y * (h01.x - h00.x) + f.x * (h11.x - h01.x), slope);
 		}
 		if (f.x + f.y <= 1.0)
-			return h00 + f.x * (h10 - h00) + f.y * (h01 - h00);
-		return h11 + (1.0 - f.x) * (h01 - h11) + (1.0 - f.y) * (h10 - h11);
+			return float3(h00.x + f.x * (h10.x - h00.x) + f.y * (h01.x - h00.x), slope);
+		return float3(h11.x + (1.0 - f.x) * (h01.x - h11.x) + (1.0 - f.y) * (h10.x - h11.x), slope);
 	}
 
-	// a shelf shard is open water once the bed under its centre is deeper than the shelf
+	float GetLandHeight(float2 position)
+	{
+		return GetLandPlane(position).x;
+	}
+
+	// flat distance to the waterline is the depth over the slope of the bank, so steep and gentle banks fade over the same width
+	float GetShoreDistance(float2 position, float height)
+	{
+		const float3 land = GetLandPlane(position);
+		if (land.x == NoLand)
+			return ShoreFeather * (1.0 + ShoreJitter);
+		return max(height - land.x, 0.0) / max(length(land.yz), MinShoreSlope);
+	}
+
+	float GetShoreFade(float toWater, float noise)
+	{
+		return smoothstep(0.0, ShoreFeather * lerp(1.0 - ShoreJitter, 1.0 + ShoreJitter, noise), toWater);
+	}
+
+	float GetShoreFade(float2 position, float height, SamplerState wrapSampler)
+	{
+		const float toWater = GetShoreDistance(position, height);
+		if (toWater >= ShoreFeather * (1.0 + ShoreJitter))
+			return 1.0;
+		return GetShoreFade(toWater, DetailMap.SampleLevel(wrapSampler, float3(position / ShoreNoiseTile, 1.0), 0).y);
+	}
+
+	// a shelf shard is open water once the bed under its centre is deeper than the shelf, texel loads so the probe sees the same edge
 	bool IsOpenShelf(float2 center, float seed, float height, float shelf)
 	{
-		return height - GetLandHeight(center) > shelf * lerp(ShelfJitter, 1.0, seed);
+		const int2 noiseTexel = int2(floor(center * (ShardTexels / ShoreNoiseTile))) & (int(ShardTexels) - 1);
+		const float noise = DetailMap.Load(int4(noiseTexel, 1, 0)).y;
+		return height - GetLandHeight(center) > shelf * lerp(ShelfJitter, 1.0, lerp(noise, seed, ShardBreakup));
 	}
 
 	Break Decode(int2 texel)
@@ -256,6 +362,27 @@ namespace IceCover
 		return lerp(MinShardThreshold, MaxShardThreshold, seed);
 	}
 
+	// solid ice over the water before the shore feather, a hole counts again as it skins over, texel loads only
+	float GetSolidIce(float3 position, int lake)
+	{
+		const float height = SharedData::iceCoverSettings.LakeHeights[lake >> 2][lake & 3];
+		const float4 shard = LoadShard(position.xy);
+		const float2 center = position.xy + shard.xy;
+
+		// foam only floats on running water, so the shelf is the fast one
+		const float shelf = SharedData::iceCoverSettings.LakeShelves[lake >> 2][lake & 3] * FastShelf;
+		if (shelf >= 0.0 && IsOpenShelf(center, shard.w, height, shelf))
+			return 0.0;
+
+		[branch] if (SampleBreak(center).x > Threshold(shard.w))
+		{
+			const Break hit = GetBreak(center);
+			return hit.strength > 0.0 ? saturate((hit.age - OpenFraction) / (1.0 - OpenFraction)) : 0.0;
+		}
+		return 1.0;
+	}
+
+#if !defined(ICE_COVER_PROBE)
 	// one random disc per cell, discs smaller than a pixel fade instead of turning into hard specks
 	float Speck(float2 p, uint salt, float chance, float minRadius, float maxRadius, float aa)
 	{
@@ -337,26 +464,137 @@ namespace IceCover
 		return (1.0 - smoothstep(width, width + aa, left)) * saturate(2.0 * width / aa) * shown * (1.0 - depth * CrackDepthFade);
 	}
 
+	float LatticeValue(int2 cell, uint salt)
+	{
+		return float(Random::iqint3(asuint(cell) ^ salt)) / 4294967295.0;
+	}
+
+	// smooth random between lattice points, it never repeats across the world
+	float ValueNoise(float2 p, uint salt)
+	{
+		const float2 cell = floor(p);
+		const float2 f = p - cell;
+		const float2 u = f * f * (3.0 - 2.0 * f);
+		const int2 c = int2(cell);
+		const float a = LatticeValue(c, salt);
+		const float b = LatticeValue(c + int2(1, 0), salt);
+		const float d = LatticeValue(c + int2(0, 1), salt);
+		const float e = LatticeValue(c + int2(1, 1), salt);
+		return lerp(lerp(a, b, u.x), lerp(d, e, u.x), u.y);
+	}
+
+	// zero mean snow grain, an octave fades out once the pixel covers it as a mip would
+	float GetSnowGrain(float2 position, float footprint)
+	{
+		const float2 fade = saturate(2.0 - 2.0 * footprint / SnowGrainSize);
+		float grain = 0.0;
+		[branch] if (fade.x > 0.0)
+		{
+			grain = (ValueNoise(position / SnowGrainSize.x, SnowGrainSalt.x) - 0.5) * fade.x;
+			[branch] if (fade.y > 0.0)
+			{
+				grain += (ValueNoise(position / SnowGrainSize.y, SnowGrainSalt.y) - 0.5) * (SnowGrainDetail * fade.y);
+			}
+		}
+		return grain * SnowGrainScale;
+	}
+
+	// old cracks frozen into the sheet, the baked crack lines at a larger scale
+	float GetOldCrack(float2 position, float footprint, SamplerState wrapSampler)
+	{
+		const float4 trace = DetailMap.Sample(wrapSampler, float3(position / OldCrackTileSize, 3.0));
+		const float aa = max(footprint * (ShardTileSize / OldCrackTileSize), 1e-3);
+		return smoothstep(0.6, 0.95, trace.y) * (1.0 - smoothstep(OldCrackWidth - aa, OldCrackWidth + aa, trace.x)) * saturate(2.0 * OldCrackWidth / aa);
+	}
+
+	// wind packs the snow into long drifts, the grain cuts their edges and leaves patchy dust between them, old cracks, streaks and bubbles sit inside the sheet
+	void AddSheet(inout Surface surface, float2 position, float2 parallax, float footprint, float thin, SamplerState wrapSampler)
+	{
+		const float2 across = float2(-WindDirection.y, WindDirection.x);
+		surface.grain = GetSnowGrain(position, footprint);
+		const float2 wind = float2(dot(position, WindDirection), dot(position, across));
+		const float field = DetailMap.Sample(wrapSampler, float3(wind * DriftScale / DriftCells, 1.0)).x;
+		const float drift = saturate(((field - DriftLimit) * DriftContrast + surface.grain * DriftGrain) / DriftEdge + 0.5);
+		const float dust = smoothstep(DustGrain, DustGrain + 0.15, surface.grain) * smoothstep(DustLimit, DriftLimit, field) * DustAmount;
+		surface.snow = max(drift, dust) * (1.0 - thin);
+		[branch] if (surface.snow > 0.0)
+		{
+			surface.sparkle = Speck(position / GlintCell, GlintSalt, GlintChance, MinGlint, MaxGlint, max(footprint / GlintCell, 1e-4)) * saturate(1.0 - footprint / 2.5) * surface.snow;
+		}
+
+		const float oldCrack = GetOldCrack(position + parallax * OldCrackDepth, footprint, wrapSampler);
+		const float2 deep = position + parallax * StreakDepth;
+		const float haze = DetailMap.Sample(wrapSampler, float3(float2(dot(deep, WindDirection), dot(deep, across)) * StreakScale, 2.0)).x - DetailMap.SampleLevel(wrapSampler, float3(0.0, 0.0, 2.0), MeanLevel).x;
+		const float streak = smoothstep(StreakLimit, StreakLimit + StreakSoftness, haze);
+		const float bubbles = Speck((position + parallax * BubbleDepth) / BubbleCell, 0, BubbleChance, 0.06, 0.2, max(footprint / BubbleCell, 1e-4));
+		const float deepBubbles = Speck((position + parallax * DeepBubbleDepth) / DeepBubbleCell, DeepBubbleSalt, DeepBubbleChance, 0.05, 0.16, max(footprint / DeepBubbleCell, 1e-4));
+		surface.inner = saturate(oldCrack * OldCrackStrength + streak * StreakStrength + bubbles * BubbleStrength + deepBubbles * DeepBubbleStrength) * (1.0 - surface.snow);
+		surface.alpha = lerp(SharedData::iceCoverSettings.Opacity, 1.0, max(surface.snow, surface.inner)) * lerp(1.0, ThinOpacity, thin);
+	}
+
+	// past the loaded cells only distant water draws, the land map has nothing there
+	bool IsPastLand(float2 position)
+	{
+		const float2 local = position / LandSpacing - float2(SharedData::iceCoverSettings.LandOrigin);
+		return any(local < 0.0) || any(local >= float(SharedData::iceCoverSettings.LandSize));
+	}
+
+	// snow cover's height map, bound for the whole frame (SnowCover::BindSnow)
+	Texture2D<float> FarSnowMap : register(t44);
+
+	// matches FreezeSnowAmount and SeaHeightTolerance in IceCover.cpp
+	static const float FreezeSnowAmount = 0.5;
+	static const float SeaHeightTolerance = 1.0;
+
+	// distant water frozen by the same seasonal snow line IceCover::AddLake uses, with the same sheet as the lakes
+	Surface GetFarSurface(float3 position, float2 parallax, float footprint, SamplerState wrapSampler)
+	{
+		Surface surface = (Surface)0;
+		if (!SharedData::iceCoverSettings.FarIce)
+			return surface;
+		if (abs(position.z - SharedData::iceCoverSettings.SeaHeight) < SeaHeightTolerance)
+			return surface;
+		const float map = FarSnowMap.SampleLevel(wrapSampler, position.xy * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset, 0);
+		const float snow = (position.z - SharedData::snowCoverSettings.SnowHeightOffset + (map - 0.5) * SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
+		if (snow < FreezeSnowAmount)
+			return surface;
+		surface.position = position.xy;
+		surface.shore = 1.0;
+		AddSheet(surface, position.xy, parallax, footprint, 0.0, wrapSampler);
+		return surface;
+	}
+
 	// flow is the flowmap alpha, how fast the river runs here, zero on still water
 	Surface GetSurface(float3 positionMS, float3 viewDirection, float flow, SamplerState wrapSampler)
 	{
 		Surface surface = (Surface)0;
-		if (SharedData::iceCoverSettings.LakeCount == 0)
+		if (SharedData::iceCoverSettings.LakeCount == 0 && !SharedData::iceCoverSettings.FarIce)
 			return surface;
 		const float3 position = positionMS + FrameBuffer::CameraPosAdjust.xyz;
-		const int lake = FindLake(position);
-		if (lake < 0)
-			return surface;
-		surface.position = position.xy;
 		const float footprint = length(fwidth(position.xy));
 		const float2 parallax = viewDirection.xy / max(-viewDirection.z, 0.05);
+		const int lake = FindLake(position);
+		if (lake < 0) {
+#	if !defined(FLOWMAP)
+			// rivers past the loaded cells stay open, their ice only grows along banks the land map has
+			[branch] if (IsPastLand(position.xy))
+			{
+				return GetFarSurface(position, parallax, footprint, wrapSampler);
+			}
+#	endif
+			return surface;
+		}
+		surface.position = position.xy;
+		const float height = SharedData::iceCoverSettings.LakeHeights[lake >> 2][lake & 3];
+		surface.shore = GetShoreFade(position.xy, height, wrapSampler) * GetLevelFade(position.z, lake);
 
 		// river ice grows out from the banks over shallow water and breaks off along the shards at its edge
 		const float shelf = SharedData::iceCoverSettings.LakeShelves[lake >> 2][lake & 3] * lerp(1.0, FastShelf, saturate(flow));
+		float thin = 0.0;
 		[branch] if (shelf >= 0.0)
 		{
-			const float height = SharedData::iceCoverSettings.LakeHeights[lake >> 2][lake & 3];
-			if (height - GetLandHeight(position.xy) > shelf + ShelfReach)
+			const float depth = height - GetLandHeight(position.xy);
+			if (depth > shelf + ShelfReach)
 				return surface;
 			const Shard edgeShard = GetShard(position.xy, wrapSampler);
 			[branch] if (IsOpenShelf(edgeShard.center, edgeShard.seed, height, shelf))
@@ -365,34 +603,15 @@ namespace IceCover
 				if (!IsOpenShelf(neighbor.xy, neighbor.z, height, shelf)) {
 					AddWall(surface, edgeShard.edge, edgeShard.toEdge, parallax);
 				}
-				surface.alpha = surface.wall;
+				surface.alpha = surface.wall * ShelfLip;
 				return surface;
 			}
+			// the newest ice along the edge, smooth across the shards so it thins out evenly
+			const float meander = lerp(ShelfJitter, 1.0, DetailMap.SampleLevel(wrapSampler, float3(position.xy / ShoreNoiseTile, 1.0), 0).y);
+			thin = 1.0 - saturate((shelf * meander - depth) / (shelf * ThinEdge));
 		}
 
-		// wind packs the snow into long drifts, the snow grain cuts their edges and leaves patchy dust between them
-		const float2 across = float2(-WindDirection.y, WindDirection.x);
-		const float2 wind = float2(dot(position.xy, WindDirection), dot(position.xy, across));
-		const float snowDetail = Color::RGBToLuminance(SnowCrackTexture.Sample(wrapSampler, position.xy / SnowTileSize).rgb);
-		const float grain = snowDetail - Color::RGBToLuminance(SnowCrackTexture.SampleLevel(wrapSampler, float2(0.0, 0.0), MeanLevel).rgb);
-		const float field = DetailMap.Sample(wrapSampler, float3(wind * DriftScale / DriftCells, 1.0)).x;
-		const float drift = saturate(((field - DriftLimit) * DriftContrast + grain * DriftGrain) / DriftEdge + 0.5);
-		const float dust = smoothstep(DustGrain, DustGrain + 0.15, grain) * smoothstep(DustLimit, DriftLimit, field) * DustAmount;
-		surface.snow = max(drift, dust);
-		[branch] if (surface.snow > 0.0)
-		{
-			surface.sparkle = Speck(position.xy / GlintCell, GlintSalt, GlintChance, MinGlint, MaxGlint, max(footprint / GlintCell, 1e-4)) * saturate(1.0 - footprint / 2.5) * surface.snow;
-		}
-
-		// old frozen cracks, air streaks and two layers of trapped bubbles sit inside the sheet
-		const float oldCrack = SnowCrackTexture.Sample(wrapSampler, (position.xy + parallax * OldCrackDepth) / OldCrackTileSize).a;
-		const float2 deep = position.xy + parallax * StreakDepth;
-		const float haze = DetailMap.Sample(wrapSampler, float3(float2(dot(deep, WindDirection), dot(deep, across)) * StreakScale, 2.0)).x - DetailMap.SampleLevel(wrapSampler, float3(0.0, 0.0, 2.0), MeanLevel).x;
-		const float streak = smoothstep(StreakLimit, StreakLimit + StreakSoftness, haze);
-		const float bubbles = Speck((position.xy + parallax * BubbleDepth) / BubbleCell, 0, BubbleChance, 0.06, 0.2, max(footprint / BubbleCell, 1e-4));
-		const float deepBubbles = Speck((position.xy + parallax * DeepBubbleDepth) / DeepBubbleCell, DeepBubbleSalt, DeepBubbleChance, 0.05, 0.16, max(footprint / DeepBubbleCell, 1e-4));
-		surface.inner = saturate(smoothstep(0.6, 0.95, oldCrack) * OldCrackStrength + streak * StreakStrength + bubbles * BubbleStrength + deepBubbles * DeepBubbleStrength) * (1.0 - surface.snow);
-		surface.alpha = lerp(SharedData::iceCoverSettings.Opacity, 1.0, max(surface.snow, surface.inner));
+		AddSheet(surface, position.xy, parallax, footprint, thin, wrapSampler);
 
 		// everything below only runs near a break
 		const float2 here = SampleBreak(position.xy);
@@ -436,15 +655,20 @@ namespace IceCover
 		return surface;
 	}
 
-	void Apply(float3 positionMS, float3 viewDirection, float3 reflection, float dirShadow, float flow, SamplerState wrapSampler, inout float3 color, inout float opacity)
+	// how much the ice hides of the water under it
+	float GetAlpha(Surface surface)
 	{
-		const Surface surface = GetSurface(positionMS, viewDirection, flow, wrapSampler);
-		[branch] if (surface.alpha <= 0.0)
+		return surface.alpha * surface.shore;
+	}
+
+	void Apply(Surface surface, float3 positionMS, float3 viewDirection, float3 reflection, float dirShadow, SamplerState wrapSampler, inout float3 color, inout float opacity)
+	{
+		const float alpha = GetAlpha(surface);
+		[branch] if (alpha <= 0.0)
 			return;
 
 		const float4 iceDetail = DetailMap.Sample(wrapSampler, float3(surface.position / IceTileSize, 2.0));
 		const float haze = iceDetail.x;
-		const float3 snowTexture = SnowCrackTexture.Sample(wrapSampler, surface.position / SnowTileSize).rgb;
 		const float3 fracture = ColorManagement::SRGBToWorking(FractureColor);
 
 		float3 albedo = ColorManagement::SRGBToWorking(BodyColor) * lerp(0.9, 1.1, haze);
@@ -453,7 +677,7 @@ namespace IceCover
 		albedo = lerp(albedo, fracture * CrackBrightness, surface.crack);
 		// wet broken pieces are a little lighter and frosted where they shattered
 		albedo = lerp(albedo, fracture * 0.45, surface.floe * 0.5);
-		albedo = lerp(albedo, ColorManagement::SRGBToWorking(SnowColor) * (snowTexture / max(Color::RGBToLuminance(snowTexture), 1e-3)) * lerp(0.85, 1.05, Color::RGBToLuminance(snowTexture)), surface.snow);
+		albedo = lerp(albedo, ColorManagement::SRGBToWorking(SnowColor) * SnowTint * lerp(0.85, 1.05, SnowMean + surface.grain), surface.snow);
 		const float3 wall = lerp(ColorManagement::SRGBToWorking(WallColor), ColorManagement::SRGBToWorking(SubmergedColor), saturate(surface.wallDepth * 4.0));
 		albedo = lerp(albedo, wall, saturate(surface.wall * 4.0));
 
@@ -478,14 +702,36 @@ namespace IceCover
 		const float3 ice = diffuse + specular + sparkle;
 
 		// the water composite lerps from refraction by opacity, so fold the ice into both
-		const float covered = opacity + surface.alpha * (1.0 - opacity);
-		color = (color * (opacity * (1.0 - surface.alpha)) + ice * surface.alpha) / covered;
+		const float covered = opacity + alpha * (1.0 - opacity);
+		color = (color * (opacity * (1.0 - alpha)) + ice * alpha) / covered;
 		opacity = covered;
 	}
 
 	// seen from below the sheet only blocks light
-	float3 ApplyUnderwater(float3 positionMS, float flow, SamplerState wrapSampler, float3 color)
+	float3 ApplyUnderwater(Surface surface, float3 color)
 	{
-		return color * (1.0 - GetSurface(positionMS, float3(0.0, 0.0, -1.0), flow, wrapSampler).alpha);
+		return color * (1.0 - GetAlpha(surface));
 	}
+
+	// how much solid ice lies over the water, for foam and rapids floating on it, texel loads only (Effect.hlsl)
+	float GetCover(float3 positionMS)
+	{
+		if (SharedData::iceCoverSettings.LakeCount == 0)
+			return 0.0;
+		const float3 position = positionMS + FrameBuffer::CameraPosAdjust.xyz;
+		const int lake = FindLake(position);
+		if (lake < 0)
+			return 0.0;
+		const float height = SharedData::iceCoverSettings.LakeHeights[lake >> 2][lake & 3];
+		// falling sheets run past the ice, only foam lying on the water at its level goes under it
+		const float cover = GetSolidIce(position, lake) * GetLevelFade(position.z, lake);
+
+		const float toWater = GetShoreDistance(position.xy, height);
+		if (toWater >= ShoreFeather * (1.0 + ShoreJitter))
+			return cover;
+		const int2 noiseTexel = int2(floor(position.xy * (ShardTexels / ShoreNoiseTile))) & (int(ShardTexels) - 1);
+		return cover * GetShoreFade(toWater, DetailMap.Load(int4(noiseTexel, 1, 0)).y);
+	}
+#endif
+#endif
 }

@@ -428,6 +428,7 @@ public:
 		IsSecunda = 1 << 14,
 		IsStarField = 1 << 15,
 		IsGalaxyLayer = 1 << 16,
+		PlacedEffect = 1 << 17,  ///< Effect mesh of a placed static, such as river foam and rapids
 		SnowInactive = 1 << 21,
 		SnowLODTree = 1 << 22,
 		SnowRooftop = 1 << 23,

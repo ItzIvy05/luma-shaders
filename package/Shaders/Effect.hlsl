@@ -486,6 +486,11 @@ cbuffer PerGeometry : register(b2)
 
 #	include "Common/ShadowSampling.hlsli"
 
+#	if defined(SNOW_COVER)
+#		include "Common/BRDF.hlsli"
+#		include "IceCover/IceCover.hlsli"
+#	endif
+
 /** @brief Share of an authored, unlit colour kept under the given light: all of it from unit luminance up, proportionally less below. */
 float GetAuthoredColorScale(float3 light)
 {
@@ -1045,6 +1050,13 @@ PS_OUTPUT main(PS_INPUT input)
 	finalColor.xyz *= alpha;
 #	else
 	finalColor *= composeMedium ? 1.0 : fogMul;
+#	endif
+#	if defined(SNOW_COVER) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+	// placed foam and rapids go under the ice where it covers the water
+	[branch] if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::PlacedEffect)
+	{
+		finalColor *= 1.0 - IceCover::GetCover(input.WorldPosition.xyz);
+	}
 #	endif
 #	if defined(EFFECTS11)
 	[branch] if (SharedData::enbSettings.Enable && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsAurora))

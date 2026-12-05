@@ -1171,6 +1171,22 @@ std::optional<float> SnowCover::SeasonalSnowAt(const RE::NiPoint3& a_position) c
 	return std::clamp((a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / wsettings.BlendSmoothness, 0.0f, 1.0f);
 }
 
+std::optional<float> SnowCover::SummerSnowAt(const RE::NiPoint3& a_position) const
+{
+	if (!loaded || !active.load(std::memory_order_relaxed) || !perFrame.wsettings.EnableSnowCover) {
+		return std::nullopt;
+	}
+	const float map = snowMap.Sample(a_position.x * wsettings.mapScale.x + wsettings.mapOffset.x, a_position.y * wsettings.mapScale.y + wsettings.mapOffset.y);
+	const float altitude = SnowCoverMath::SeasonalAltitude(static_cast<float>(MaxSummerMonth), MaxSummerMonth, MaxWinterMonth, SummerHeightOffset, WinterHeightOffset);
+	return std::clamp((a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + altitude) / wsettings.BlendSmoothness, 0.0f, 1.0f);
+}
+
+bool SnowCover::IsPeakWinter() const
+{
+	const auto month = static_cast<uint>(perFrame.Month) % 12u;
+	return month == MaxWinterMonth || month == (MaxWinterMonth + 11u) % 12u;
+}
+
 void SnowCover::UpdateSurvival()
 {
 	float amount = 0.0f;

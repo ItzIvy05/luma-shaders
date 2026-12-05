@@ -21,7 +21,7 @@ static const float TexelsPerUnit = 4.0;
 static const int ShardCells = 24;
 static const float CrackLimit = 0.12;
 static const uint None = 0xFFFFFFFF;
-static const int DriftCells = 8;
+static const int DriftCells = 32;
 static const uint DriftOctaves = 3;
 static const int2 Sides[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
 

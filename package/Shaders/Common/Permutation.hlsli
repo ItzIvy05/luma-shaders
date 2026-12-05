@@ -88,6 +88,7 @@ namespace Permutation
 		static const uint GrassPBR = (1 << 13);
 		static const uint IsStarField = (1 << 15);
 		static const uint IsGalaxyLayer = (1 << 16);
+		static const uint PlacedEffect = (1 << 17);
 #if defined(SNOW_COVER) && defined(PSHADER)
 		static const uint NoSnow = (1u << 25);
 		static const uint NoFoliageTint = (1u << 24);

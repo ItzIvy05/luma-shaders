@@ -119,7 +119,7 @@ uint FieldKind(float2 windowPosition)
 float SnowSurface(float raise, float field, uint kind)
 {
 	precise float surface = raise + field;
-	return BlanketParams.z > 0.5 && kind == SURFACE_SNOW ? max(surface, 0.0) : surface;
+	return BlanketParams.z > 0.5 && kind == SURFACE_SNOW ? BlanketSurface(raise, field) : surface;
 }
 
 float CameraDuck(float3 cameraRelative, float displacement)

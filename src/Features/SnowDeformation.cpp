@@ -1401,7 +1401,7 @@ void SnowDeformation::MeasureBlanket()
 				result.landZ = landZ;
 				const auto texture = tes->GetLandTexture(point);
 				result.snow = IsVanillaSnow(texture) ? 1.0f : 0.0f;
-				result.road = IsRoad(texture) ? 1.0f : 0.0f;
+				result.road = RoadShare(tes, point);
 				landValid = true;
 			}
 		}
@@ -1997,11 +1997,14 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		ID3D11SamplerState* samplers[2] = { linearSampler.get(), fieldSampler.get() };
 		ID3D11ShaderResourceView* snowMap = a_gateSnowCover ? globals::features::snowCover.views[6].get() : nullptr;
 		ID3D11ShaderResourceView* probes = a_skylightingReady ? skylighting.texProbeArray->srv.get() : nullptr;
+		// placed rivers and ponds the cell water misses, snow fades under them
+		ID3D11ShaderResourceView* landView = a_gateSnowCover ? globals::features::snowCover.ice.GetLandView() : nullptr;
 
 		globals::profiler->BeginPass(fine ? "SnowDeformation::Update" : "SnowDeformation::UpdateCoarse");
 		context->CSSetConstantBuffers(0, 1, constants);
 		context->CSSetConstantBuffers(5, 2, sharedBuffers);
 		context->CSSetSamplers(0, 2, samplers);
+		context->CSSetShaderResources(IceCover::LAND_SLOT, 1, &landView);
 
 		if (entryCount > 0) {
 			tileList->Update(entries.data(), sizeof(TileEntry) * entries.size());
@@ -2044,6 +2047,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		ID3D11UnorderedAccessView* nullUAV = nullptr;
 		ID3D11Buffer* nullBuffer = nullptr;
 		context->CSSetShaderResources(0, 8, nullResources);
+		context->CSSetShaderResources(IceCover::LAND_SLOT, 1, nullResources);
 		context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
 		context->CSSetConstantBuffers(0, 1, &nullBuffer);
 		context->CSSetConstantBuffers(5, 2, liveBuffers);
@@ -3163,6 +3167,52 @@ void SnowDeformation::LoadRoadTextures()
 bool SnowDeformation::IsRoad(const RE::TESLandTexture* a_texture) const
 {
 	return a_texture && !roadTextures.empty() && roadTextures.contains(a_texture);
+}
+
+float SnowDeformation::VertexRoadShare(const RE::TESObjectLAND::LoadedLandData& a_data, uint32_t a_quad, uint32_t a_vertex) const
+{
+	float layers = 0.0f;
+	float road = 0.0f;
+	for (uint32_t layer = 0; layer < 5; ++layer) {
+		const float percent = static_cast<float>(static_cast<uint8_t>(a_data.percents[a_quad][a_vertex][layer])) / 255.0f;
+		layers += percent;
+		if (IsRoad(a_data.quadTextures[a_quad][layer])) {
+			road += percent;
+		}
+	}
+	if (IsRoad(a_data.defQuadTextures[a_quad])) {
+		road += std::max(1.0f - layers, 0.0f);
+	}
+	return std::min(road, 1.0f);
+}
+
+float SnowDeformation::RoadShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const
+{
+	if (roadTextures.empty())
+		return 0.0f;
+	const auto cell = a_tes->GetCell(a_point);
+	if (!cell || !cell->IsExteriorCell())
+		return 0.0f;
+	const auto land = cell->GetRuntimeData().cellLand;
+	const auto data = land ? land->loadedData : nullptr;
+	const auto coordinates = cell->GetCoordinates();
+	if (!data || !coordinates)
+		return 0.0f;
+
+	// 4096 cell, 2048 quad, 17x17 vertices 128 apart
+	const float localX = std::clamp(a_point.x - static_cast<float>(coordinates->cellX) * 4096.0f, 0.0f, 4096.0f);
+	const float localY = std::clamp(a_point.y - static_cast<float>(coordinates->cellY) * 4096.0f, 0.0f, 4096.0f);
+	const uint32_t quadX = std::min(static_cast<uint32_t>(localX / 2048.0f), 1u);
+	const uint32_t quadY = std::min(static_cast<uint32_t>(localY / 2048.0f), 1u);
+	const uint32_t quad = quadX + quadY * 2;
+	const float vertexX = (localX - static_cast<float>(quadX) * 2048.0f) / 128.0f;
+	const float vertexY = (localY - static_cast<float>(quadY) * 2048.0f) / 128.0f;
+	const uint32_t x = std::min(static_cast<uint32_t>(vertexX), 15u);
+	const uint32_t y = std::min(static_cast<uint32_t>(vertexY), 15u);
+	const uint32_t vertex = y * 17 + x;
+	const float bottom = std::lerp(VertexRoadShare(*data, quad, vertex), VertexRoadShare(*data, quad, vertex + 1), vertexX - static_cast<float>(x));
+	const float top = std::lerp(VertexRoadShare(*data, quad, vertex + 17), VertexRoadShare(*data, quad, vertex + 18), vertexX - static_cast<float>(x));
+	return std::lerp(bottom, top, vertexY - static_cast<float>(y));
 }
 
 uint8_t SnowDeformation::GroundKind(RE::TESLandTexture* a_texture)

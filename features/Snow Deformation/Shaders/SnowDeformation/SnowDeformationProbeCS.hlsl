@@ -28,7 +28,7 @@ float SurfaceAt(float2 windowPosition)
 	uint kind = SurfaceOf(Field.Load(int3((int2)floor(texel) & (FIELD_TEXELS - 1), 0)));
 	float raise = RaiseAt(windowPosition);
 	float surface = raise + field;
-	return BlanketShape.z > 0.5 && kind == SURFACE_SNOW ? max(surface, 0.0) : surface;
+	return BlanketShape.z > 0.5 && kind == SURFACE_SNOW ? BlanketSurface(raise, field) : surface;
 }
 
 [numthreads(64, 1, 1)] void main(uint3 dispatchID : SV_DispatchThreadID) {

@@ -28,7 +28,8 @@ float EdgeFactor(float3 a, float3 b, float endActivity, float endBlanket)
 		precise float blanketFactor = blanket > 0.01 ? clamp(edge * BlanketParams.w / range, 1.0, TessParams.x) : 1.0;
 		factor = lerp(blanketFactor, fineFactor, saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}
-	return factor;
+	// nearest power of two, so the vertices stay put in the world as the eye moves and only gain or lose every other one far apart
+	return exp2(round(log2(factor)));
 }
 
 bool IsPatchCulled(float4 p0, float4 p1, float4 p2)
@@ -81,7 +82,7 @@ PatchConstants PatchConstantFunction(InputPatch<ControlPoint, 3> patch)
 }
 
 [domain("tri")]
-[partitioning("fractional_odd")]
+[partitioning("pow2")]
 [outputtopology("triangle_cw")]
 [outputcontrolpoints(3)]
 [patchconstantfunc("PatchConstantFunction")]

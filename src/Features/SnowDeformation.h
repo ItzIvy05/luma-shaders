@@ -405,6 +405,8 @@ private:
 	void UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_position, float a_decay, const float4& a_surfaceKeep, float a_deltaTime, float a_snowfall, bool a_sinking, bool a_gateSnowCover, bool a_skylightingReady);
 	void LoadRoadTextures();
 	bool IsRoad(const RE::TESLandTexture* a_texture) const;
+	float VertexRoadShare(const RE::TESObjectLAND::LoadedLandData& a_data, uint32_t a_quad, uint32_t a_vertex) const;
+	float RoadShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const;
 	void RebuildActivity(Level& a_level);
 	bool OverlapsLevel(const Level& a_level, const RE::NiBound& a_bound) const;
 	bool OverlapsActivity(const RE::NiBound& a_bound) const;
