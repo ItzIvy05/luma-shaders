@@ -1409,16 +1409,30 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 		                     cloudStormManager.VolcanicOnly() ? csVolShadowVolcanic.get() :
 		                                                        csVolShadowVolume.get();
 		context->CSSetShader(shadowShader, nullptr, 0);
+
+		// half rate march, the raw grid persists and the resample blends it into history, re-march when its inputs change
+		const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+		const float cellSize = shadowRangeGu / kShadowVolW;  // mirrors CloudShadowVolume::GridCenter
+		static_assert(kShadowVolW == kShadowVolH);
+		// axis uses the same x, y, z tie break as renderShadowColumns and renderShadowVolume
+		const ShadowVolumeKey key{ .cellX = static_cast<int64_t>(std::floor(camera.x / cellSize)), .cellY = static_cast<int64_t>(std::floor(camera.y / cellSize)), .axis = std::abs(ray_px_dir.x) == dir_max_component ? 0u : (std::abs(ray_px_dir.y) == dir_max_component ? 1u : 2u), .bottom = cloudData.shadowVolumeBottom, .top = cloudData.shadowVolumeTop, .range = shadowRangeGu, .shader = shadowShader };
+		const bool rebuild = !volMainHistoryValid || key != shadowVolumeKey;
+		const bool march = rebuild || !shadowVolumeMarchedLastFrame;
+		shadowVolumeMarchedLastFrame = march;
+
 		globals::profiler->BeginPass("PhysicalSky::VolumetricShadowVolume");
-		if (serialColumns) {
-			const uint32_t columnsY = horizontal ? kShadowVolD : kShadowVolH;
-			context->Dispatch((kShadowVolW + 7u) / 8u, (columnsY + 7u) / 8u, 1);
-		} else if (horizontal) {
-			context->Dispatch(kShadowVolW, kShadowVolD, 1);
-		} else {
-			constexpr uint32_t columnsPerGroup = kShadowVolW / kShadowVolD;
-			static_assert(kShadowVolW % kShadowVolD == 0);
-			context->Dispatch(kShadowVolW / columnsPerGroup, kShadowVolH, 1);
+		if (march) {
+			if (serialColumns) {
+				const uint32_t columnsY = horizontal ? kShadowVolD : kShadowVolH;
+				context->Dispatch((kShadowVolW + 7u) / 8u, (columnsY + 7u) / 8u, 1);
+			} else if (horizontal) {
+				context->Dispatch(kShadowVolW, kShadowVolD, 1);
+			} else {
+				constexpr uint32_t columnsPerGroup = kShadowVolW / kShadowVolD;
+				static_assert(kShadowVolW % kShadowVolD == 0);
+				context->Dispatch(kShadowVolW / columnsPerGroup, kShadowVolH, 1);
+			}
+			shadowVolumeKey = key;
 		}
 		ID3D11UnorderedAccessView* nullUav = nullptr;
 		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
