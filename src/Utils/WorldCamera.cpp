@@ -45,8 +45,11 @@ namespace Util
 {
 	bool GetWorldCameraData(WorldCameraData& a_out)
 	{
+		if (!RE::Main::WorldRootNode() || !globals::game::graphicsState) {
+			return false;
+		}
 		const auto* camera = RE::Main::WorldRootCamera();
-		if (!camera || !globals::game::graphicsState) {
+		if (!camera) {
 			return false;
 		}
 
