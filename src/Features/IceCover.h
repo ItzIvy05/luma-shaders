@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/Game.h"
 
 #include <condition_variable>
@@ -31,6 +32,8 @@ private:
 	static constexpr uint32_t MAX_FOOTINGS = 64;
 	static constexpr uint32_t MAX_PROBES = MAX_FOOTINGS;
 	static constexpr uint32_t PROBE_LATENCY = 3;
+	static constexpr uint32_t BAKE_KERNELS = 10;
+	static constexpr uint32_t BAKE_UAVS = 5;
 
 public:
 	static constexpr uint32_t LAND_SLOT = 108;
@@ -117,6 +120,8 @@ public:
 	/** @brief Updates the break map and binds the ice textures for the water pass. */
 	void Prepass();
 	void PostPostLoad();
+	/** @brief Loads the ice art at the main menu, so no frame in game waits on it. */
+	void DataLoaded();
 	/** @brief Holes are not saved, so a load starts with whole ice. */
 	void GameLoaded();
 	void ClearShaderCache();
@@ -262,7 +267,9 @@ private:
 	void RemoveFloor(RE::FormID a_actor);
 	void BindTextures();
 	bool LoadTextures();
-	bool Bake();
+	void UpdateShaders();
+	void StartBake();
+	void Bake();
 	ID3D11ComputeShader* GetBreakCS();
 	ID3D11ComputeShader* GetProbeCS();
 
@@ -308,6 +315,16 @@ private:
 	std::atomic<bool> landReady{ false };
 	std::jthread landWorker;
 	std::unique_ptr<ConstantBuffer> breakParams;
+	// compiled on the shader cache's pool, nothing waits on them in a frame
+	Util::AsyncShaderSet shaders;
+	bool shadersQueued = false;
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, BAKE_KERNELS> bakeKernels;
+	// the bake runs one dispatch a frame, its scratch lives until the last one
+	uint32_t bakePass = 0;
+	std::array<std::unique_ptr<Texture2D>, 3> bakeScratch;
+	std::unique_ptr<Buffer> bakeSums;
+	std::unique_ptr<ConstantBuffer> bakeParams;
+	std::array<ID3D11UnorderedAccessView*, BAKE_UAVS> bakeUavs{};
 	winrt::com_ptr<ID3D11ComputeShader> breakCS;
 	std::array<RE::NiPointer<RE::NiSourceTexture>, 3> textures;
 	std::vector<Footing> footings;

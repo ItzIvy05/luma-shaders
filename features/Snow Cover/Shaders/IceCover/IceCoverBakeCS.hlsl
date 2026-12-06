@@ -1,4 +1,4 @@
-// baked once at load: slice 0 shards cut along the crack art, slice 1 the snow drift field, slice 2 ice haze and normal, slice 3 distance to the crack centre lines, their strength and the way to them
+// baked once at load: slice 0 shards cut along the crack art, slice 1 shore noise in y, slice 2 ice haze and normal, slice 3 distance to the crack centre lines, their strength and the way to them
 #include "Common/Random.hlsli"
 
 cbuffer BakeParams : register(b0)
@@ -22,7 +22,6 @@ static const int ShardCells = 24;
 static const float CrackLimit = 0.12;
 static const uint None = 0xFFFFFFFF;
 static const int DriftCells = 32;
-static const uint DriftOctaves = 3;
 static const int2 Sides[4] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1) };
 
 int2 Wrap(int2 texel)
@@ -118,22 +117,6 @@ float TileNoise(float2 p, int period)
 	const float d = Hash(c + int2(0, 1), period);
 	const float e = Hash(c + int2(1, 1), period);
 	return lerp(lerp(a, b, u.x), lerp(d, e, u.x), u.y);
-}
-
-float TileFbm(float2 p, int period)
-{
-	float sum = 0.0;
-	float total = 0.0;
-	float amplitude = 0.5;
-	int scale = 1;
-	[unroll] for (uint i = 0; i < DriftOctaves; i++)
-	{
-		sum += amplitude * TileNoise(p * scale + i * 17.0, period * scale);
-		total += amplitude;
-		scale *= 2;
-		amplitude *= 0.5;
-	}
-	return sum / total;
 }
 
 // crack art texels are walls, every other texel starts as its own shard
@@ -252,13 +235,11 @@ float TileFbm(float2 p, int period)
 	Detail[uint3(id.xy, 0)] = float4(toCenter, edge, random);
 }
 
-// wind drift field, the water shader stretches it along the wind
+// shore noise, the water shader reads it to fray the ice edge
 [numthreads(8, 8, 1)] void Snow(uint3 id : SV_DispatchThreadID)
 {
 	const float2 p = (float2(id.xy) + 0.5) * (float(DriftCells) / Size);
-	const float warp = TileNoise(p * 3.0, DriftCells * 3);
-	const float field = TileFbm(p + warp * 1.5, DriftCells);
-	Detail[uint3(id.xy, 1)] = float4(field, warp, 0.0, 0.0);
+	Detail[uint3(id.xy, 1)] = float4(0.0, TileNoise(p * 3.0, DriftCells * 3), 0.0, 0.0);
 }
 
 // ice haze and the normal xy, so the water shader needs no slot for the game textures

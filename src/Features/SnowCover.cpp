@@ -1105,6 +1105,7 @@ void SnowCover::UpdateGrassPassFlags(const float* a_lo, const float* a_hi, float
 
 void SnowCover::DataLoaded()
 {
+	ice.DataLoaded();
 	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
 		events->AddEventSink<RE::TESCellFullyLoadedEvent>(this);
 	}

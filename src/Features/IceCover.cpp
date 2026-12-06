@@ -88,21 +88,41 @@ namespace
 	constexpr uint32_t FillPasses = 8;
 	constexpr uint32_t SumStride = 12;
 
-	void RunKernel(ID3D11DeviceContext* a_context, ID3D11ComputeShader* a_shader, uint32_t a_size)
+	// one dispatch of the bake, the jump flood step it reads and whether u1 and u2 swap after it
+	struct BakePass
 	{
-		a_context->CSSetShader(a_shader, nullptr, 0);
-		a_context->Dispatch(a_size / 8, a_size / 8, 1);
-	}
+		BakeKernel kernel;
+		uint32_t step;
+		bool swap;
+	};
 
 	// jump flood ping pongs between u1 and u2 and leaves the result in u1
-	void RunFlood(ID3D11DeviceContext* a_context, ID3D11ComputeShader* a_shader, ConstantBuffer& a_params, std::array<ID3D11UnorderedAccessView*, BakeUavs>& a_uavs, uint32_t a_size)
+	void AddFlood(std::vector<BakePass>& a_passes, uint32_t a_size)
 	{
 		for (uint32_t step = a_size / 2; step > 0; step /= 2) {
-			a_params.Update(IceCover::BakeParams{ step });
-			RunKernel(a_context, a_shader, a_size);
-			std::swap(a_uavs[1], a_uavs[2]);
-			a_context->CSSetUnorderedAccessViews(0, BakeUavs, a_uavs.data(), nullptr);
+			a_passes.push_back({ kFlood, step, true });
 		}
+	}
+
+	// seed leaves the crack art texels in u2, so the swap after sum floods from them first
+	std::vector<BakePass> MakeBakePasses(uint32_t a_size)
+	{
+		std::vector<BakePass> passes{ { kSeed, 0, false } };
+		for (uint32_t i = 0; i < SpreadPasses; ++i) {
+			passes.push_back({ kSpread, 0, false });
+		}
+		for (uint32_t i = 0; i < FillPasses; ++i) {
+			passes.push_back({ kFill, 0, false });
+		}
+		passes.push_back({ kSum, 0, true });
+		AddFlood(passes, a_size);
+		passes.push_back({ kCrackDistance, 0, false });
+		passes.push_back({ kFloodSeed, 0, false });
+		AddFlood(passes, a_size);
+		passes.push_back({ kFinish, 0, false });
+		passes.push_back({ kSnow, 0, false });
+		passes.push_back({ kIce, 0, false });
+		return passes;
 	}
 
 	bool IsFire(RE::MagicItem* a_magic)
@@ -412,6 +432,12 @@ void IceCover::PostPostLoad()
 	Hooks::Install();
 }
 
+void IceCover::DataLoaded()
+{
+	texturesLoaded = LoadTextures();
+	texturesFailed = !texturesLoaded;
+}
+
 void IceCover::SetupResources()
 {
 	breakParams = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BreakParams>(), "IceCover::BreakParams");
@@ -490,25 +516,39 @@ void IceCover::SetupResources()
 
 void IceCover::ClearShaderCache()
 {
-	breakCS = nullptr;
-	probeCS = nullptr;
+	shaders.Cancel();
+	shadersQueued = false;
 	baked = false;
 	bakeFailed = false;
+	bakePass = 0;
+	bakeScratch = {};
+	bakeSums.reset();
+	bakeParams.reset();
+	bakeUavs = {};
+}
+
+// queued once, the ice stays open until the pool hands them over
+void IceCover::UpdateShaders()
+{
+	static_assert(BAKE_KERNELS == kKernelCount && BAKE_UAVS == BakeUavs);
+	if (!shadersQueued) {
+		shadersQueued = true;
+		for (size_t i = 0; i < kKernelCount; ++i) {
+			shaders.Add(bakeKernels[i], L"Data\\Shaders\\IceCover\\IceCoverBakeCS.hlsl", {}, BakeKernels[i]);
+		}
+		shaders.Add(breakCS, L"Data\\Shaders\\IceCover\\IceCoverBreakCS.hlsl");
+		shaders.Add(probeCS, L"Data\\Shaders\\IceCover\\IceCoverProbeCS.hlsl", { { "SNOW_COVER", "" } });
+	}
+	shaders.Publish();
 }
 
 ID3D11ComputeShader* IceCover::GetBreakCS()
 {
-	if (!breakCS) {
-		breakCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\IceCover\\IceCoverBreakCS.hlsl", {}, "cs_5_0")));
-	}
 	return breakCS.get();
 }
 
 ID3D11ComputeShader* IceCover::GetProbeCS()
 {
-	if (!probeCS) {
-		probeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\IceCover\\IceCoverProbeCS.hlsl", { { "SNOW_COVER", "" } }, "cs_5_0")));
-	}
 	return probeCS.get();
 }
 
@@ -531,18 +571,8 @@ bool IceCover::LoadTextures()
 	return true;
 }
 
-// shards and snow drift are worked out once here so the water shader only reads them
-bool IceCover::Bake()
+void IceCover::StartBake()
 {
-	std::array<winrt::com_ptr<ID3D11ComputeShader>, kKernelCount> kernels;
-	for (size_t i = 0; i < kKernelCount; ++i) {
-		kernels[i].attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\IceCover\\IceCoverBakeCS.hlsl", {}, "cs_5_0", BakeKernels[i])));
-		if (!kernels[i]) {
-			logger::error("[IceCover] Could not compile bake kernel {}", BakeKernels[i]);
-			return false;
-		}
-	}
-
 	D3D11_TEXTURE2D_DESC texDesc{};
 	texDesc.Width = DETAIL_SIZE;
 	texDesc.Height = DETAIL_SIZE;
@@ -557,8 +587,7 @@ bool IceCover::Bake()
 	uavDesc.Format = texDesc.Format;
 	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
 
-	std::array<std::unique_ptr<Texture2D>, 3> scratch;
-	for (auto& texture : scratch) {
+	for (auto& texture : bakeScratch) {
 		texture = std::make_unique<Texture2D>(texDesc, "IceCover::Bake");
 		texture->CreateUAV(uavDesc);
 	}
@@ -575,40 +604,46 @@ bool IceCover::Bake()
 	sumsUavDesc.Buffer.NumElements = sumsDesc.ByteWidth / 4;
 	sumsUavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
 
-	Buffer sums(sumsDesc, nullptr, "IceCover::BakeSums");
-	sums.CreateUAV(sumsUavDesc);
+	bakeSums = std::make_unique<Buffer>(sumsDesc, nullptr, "IceCover::BakeSums");
+	bakeSums->CreateUAV(sumsUavDesc);
 
-	ConstantBuffer params(ConstantBufferDesc<BakeParams>(), "IceCover::BakeParams");
+	bakeParams = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BakeParams>(), "IceCover::BakeParams");
+	bakeUavs = { bakeScratch[0]->uav.get(), bakeScratch[1]->uav.get(), bakeScratch[2]->uav.get(), bakeSums->uav.get(), detailMap->uav.get() };
+}
+
+// shards and snow drift are worked out once so the water shader only reads them, one dispatch a frame so no frame pays for the whole bake
+void IceCover::Bake()
+{
+	if (shaders.Pending()) {
+		return;
+	}
+	for (size_t i = 0; i < kKernelCount; ++i) {
+		if (!bakeKernels[i]) {
+			logger::error("[IceCover] Could not compile bake kernel {}", BakeKernels[i]);
+			bakeFailed = true;
+			return;
+		}
+	}
+	if (!bakeSums) {
+		StartBake();
+	}
+	static const auto passes = MakeBakePasses(DETAIL_SIZE);
+	const auto& pass = passes[bakePass];
 
 	auto context = globals::d3d::context;
 	ID3D11ShaderResourceView* nullSrv = nullptr;
 	context->PSSetShaderResources(DETAIL_SLOT, 1, &nullSrv);
 	std::array<ID3D11ShaderResourceView*, 3> sources{ textures[0]->rendererTexture->resourceView, textures[1]->rendererTexture->resourceView, textures[2]->rendererTexture->resourceView };
 	context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
-	ID3D11Buffer* buffer = params.CB();
+	if (pass.kernel == kFlood) {
+		bakeParams->Update(BakeParams{ pass.step });
+	}
+	ID3D11Buffer* buffer = bakeParams->CB();
 	context->CSSetConstantBuffers(0, 1, &buffer);
-	std::array<ID3D11UnorderedAccessView*, BakeUavs> uavs{ scratch[0]->uav.get(), scratch[1]->uav.get(), scratch[2]->uav.get(), sums.uav.get(), detailMap->uav.get() };
-	context->CSSetUnorderedAccessViews(0, BakeUavs, uavs.data(), nullptr);
-
+	context->CSSetUnorderedAccessViews(0, BakeUavs, bakeUavs.data(), nullptr);
+	context->CSSetShader(bakeKernels[pass.kernel].get(), nullptr, 0);
 	globals::profiler->BeginPass("IceCover::Bake");
-	RunKernel(context, kernels[kSeed].get(), DETAIL_SIZE);
-	for (uint32_t i = 0; i < SpreadPasses; ++i) {
-		RunKernel(context, kernels[kSpread].get(), DETAIL_SIZE);
-	}
-	for (uint32_t i = 0; i < FillPasses; ++i) {
-		RunKernel(context, kernels[kFill].get(), DETAIL_SIZE);
-	}
-	RunKernel(context, kernels[kSum].get(), DETAIL_SIZE);
-	// seed left the crack art texels in u2, flood from them first
-	std::swap(uavs[1], uavs[2]);
-	context->CSSetUnorderedAccessViews(0, BakeUavs, uavs.data(), nullptr);
-	RunFlood(context, kernels[kFlood].get(), params, uavs, DETAIL_SIZE);
-	RunKernel(context, kernels[kCrackDistance].get(), DETAIL_SIZE);
-	RunKernel(context, kernels[kFloodSeed].get(), DETAIL_SIZE);
-	RunFlood(context, kernels[kFlood].get(), params, uavs, DETAIL_SIZE);
-	RunKernel(context, kernels[kFinish].get(), DETAIL_SIZE);
-	RunKernel(context, kernels[kSnow].get(), DETAIL_SIZE);
-	RunKernel(context, kernels[kIce].get(), DETAIL_SIZE);
+	context->Dispatch(DETAIL_SIZE / 8, DETAIL_SIZE / 8, 1);
 	globals::profiler->EndPass();
 
 	context->CSSetShader(nullptr, nullptr, 0);
@@ -618,8 +653,20 @@ bool IceCover::Bake()
 	context->CSSetShaderResources(0, static_cast<UINT>(nullSources.size()), nullSources.data());
 	ID3D11Buffer* nullBuffer = nullptr;
 	context->CSSetConstantBuffers(0, 1, &nullBuffer);
+
+	if (pass.swap) {
+		std::swap(bakeUavs[1], bakeUavs[2]);
+	}
+	if (++bakePass < passes.size()) {
+		return;
+	}
 	context->GenerateMips(detailMap->srv.get());
-	return true;
+	bakePass = 0;
+	bakeScratch = {};
+	bakeSums.reset();
+	bakeParams.reset();
+	bakeUavs = {};
+	baked = true;
 }
 
 void IceCover::GameLoaded()
@@ -1439,19 +1486,15 @@ void IceCover::Prepass()
 	// lighting reads the placed water under its snow even when nothing is frozen
 	ID3D11ShaderResourceView* landView = GetLandView();
 	globals::d3d::context->PSSetShaderResources(LAND_SLOT, 1, &landView);
+	UpdateShaders();
 	if (perFrame.LakeCount == 0 && !perFrame.FarIce) {
 		return;
-	}
-	if (!texturesLoaded && !texturesFailed) {
-		texturesLoaded = LoadTextures();
-		texturesFailed = !texturesLoaded;
 	}
 	if (!texturesLoaded) {
 		return;
 	}
 	if (!baked && !bakeFailed) {
-		baked = Bake();
-		bakeFailed = !baked;
+		Bake();
 	}
 	if (!baked) {
 		return;
