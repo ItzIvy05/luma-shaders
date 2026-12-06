@@ -11,6 +11,7 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/ExtendedTranslucency.h"
+#include "Features/FurShells.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -23,7 +24,6 @@
 #include "Features/LODBlending.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/NRD.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
@@ -88,7 +88,6 @@ namespace globals
 		InteriorSun interiorSun{};
 		PhysicalSky physicalSky{};
 		ProceduralSun proceduralSun{};
-		NRD nrd{};
 		RainRefraction rainRefraction{};
 		ScreenSpaceGI screenSpaceGI{};
 		ScreenSpaceShadows screenSpaceShadows{};
@@ -123,6 +122,7 @@ namespace globals
 		SceneManager sceneManager{};
 		PostProcessing postProcessing{};
 		ProceduralNightSky proceduralNightSky{};
+		FurShells furShells{};
 
 		namespace llf
 		{

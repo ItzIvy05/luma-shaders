@@ -19,7 +19,6 @@ struct LODBlending;
 struct InteriorSun;
 struct PhysicalSky;
 struct ProceduralSun;
-struct NRD;
 struct RainRefraction;
 struct ScreenSpaceGI;
 struct ScreenSpaceShadows;
@@ -51,6 +50,7 @@ struct ScreenshotFeature;
 struct Skin;
 struct SceneManager;
 struct ProceduralNightSky;
+struct FurShells;
 
 class State;
 class Deferred;
@@ -121,7 +121,6 @@ namespace globals
 		extern InteriorSun interiorSun;
 		extern PhysicalSky physicalSky;
 		extern ProceduralSun proceduralSun;
-		extern NRD nrd;
 		extern RainRefraction rainRefraction;
 		extern ScreenSpaceGI screenSpaceGI;
 		extern ScreenSpaceShadows screenSpaceShadows;
@@ -157,6 +156,7 @@ namespace globals
 		extern SceneManager sceneManager;
 		extern PostProcessing postProcessing;
 		extern ProceduralNightSky proceduralNightSky;
+		extern FurShells furShells;
 
 	}
 
