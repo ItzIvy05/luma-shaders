@@ -3,6 +3,8 @@
 #define SD_INTERPOLATE(member) output.member = patch[0].member * bary.x + patch[1].member * bary.y + patch[2].member * bary.z
 
 static const float PackedSnowDepth = 4.0;
+// snow depth that hides the land texture under it, about 3 cm (Lighting.hlsl)
+static const float SnowBuryDepth = 2.0;
 static const float SurfaceWetness[4] = { 0.0, 1.0, 0.45, 0.2 };
 
 [domain("tri")]
@@ -42,7 +44,9 @@ ControlPoint main(PatchConstants constants, float3 bary : SV_DomainLocation, con
 	// packed snow needs snow left under it
 	float packed = BlanketParams.z > 0.5 ? saturate(snowDepth * (1.0 / PackedSnowDepth)) : 1.0;
 	output.LandBlendWeights2.z = kind == SURFACE_SNOW ? pressed * packed : -pressed * SurfaceWetness[kind];
-	output.WorldPosition.w = 1.0 + snowDepth;
+	// thin blanket at its edges lets the land show through, before the player fade so it stays put
+	float blanketShare = BlanketFadeAt(windowPosition) > 0.0 ? saturate(BlanketRawAt(windowPosition) * BlanketWindow.z) : 0.0;
+	output.WorldPosition.w = 1.0 + saturate(snowDepth * (1.0 / SnowBuryDepth)) * blanketShare;
 
 	float2 gradient = 0.0;
 	[branch] if (ActivityAt(windowPosition) > 0.0)

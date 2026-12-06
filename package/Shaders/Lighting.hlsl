@@ -401,9 +401,6 @@ static const bool PBRTextures = true;
 static const bool PBRTextures = false;
 #	endif
 
-// snow depth that hides the land texture under it, about 3 cm (SnowDeformationDS.hlsl)
-static const float SnowBuryDepth = 2.0;
-
 SamplerState SampTerrainParallaxSampler : register(s1);
 
 #	if defined(LANDSCAPE)
@@ -1289,8 +1286,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 	float snowBuried = 0.0;
 #	if defined(LANDSCAPE)
-	// snow deformation depth rides in WorldPosition.w (SnowDeformationDS.hlsl)
-	snowBuried = saturate((input.WorldPosition.w - 1.0) / SnowBuryDepth);
+	// snow deformation bury amount rides in WorldPosition.w (SnowDeformationDS.hlsl)
+	snowBuried = saturate(input.WorldPosition.w - 1.0);
 #	endif
 	float2 parallaxSurfaceHeight = float2(0.5, 0.0);
 

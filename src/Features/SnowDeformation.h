@@ -45,7 +45,7 @@ struct SnowDeformation : Feature
 		bool UseSnowCover = true;
 		bool DisplaceShadows = true;
 		bool SinkActors = true;
-		bool FirmRoads = true;
+		bool FirmRoads = false;
 		bool SoftGround = true;
 		bool SnowHeightVariable = true;
 		float BlanketHeight = 20.0f;
@@ -405,8 +405,12 @@ private:
 	void UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_position, float a_decay, const float4& a_surfaceKeep, float a_deltaTime, float a_snowfall, bool a_sinking, bool a_gateSnowCover, bool a_skylightingReady);
 	void LoadRoadTextures();
 	bool IsRoad(const RE::TESLandTexture* a_texture) const;
+	using VertexShare = float (SnowDeformation::*)(const RE::TESObjectLAND::LoadedLandData&, uint32_t, uint32_t) const;
 	float VertexRoadShare(const RE::TESObjectLAND::LoadedLandData& a_data, uint32_t a_quad, uint32_t a_vertex) const;
+	float VertexSnowShare(const RE::TESObjectLAND::LoadedLandData& a_data, uint32_t a_quad, uint32_t a_vertex) const;
+	float LandShare(RE::TES* a_tes, const RE::NiPoint3& a_point, VertexShare a_share) const;
 	float RoadShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const;
+	float SnowShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const;
 	void RebuildActivity(Level& a_level);
 	bool OverlapsLevel(const Level& a_level, const RE::NiBound& a_bound) const;
 	bool OverlapsActivity(const RE::NiBound& a_bound) const;
@@ -446,6 +450,8 @@ private:
 	int32_t blanketMinX = 0;
 	int32_t blanketMinY = 0;
 	RE::NiPoint3 blanketCentre;
+	RE::NiPoint3 blanketTextureCentre;
+	bool blanketTextureValid = false;
 	float blanketHeight = 0.0f;
 	bool blanketActive = false;
 	uint32_t blanketReady = 0;

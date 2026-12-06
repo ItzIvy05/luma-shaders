@@ -28,6 +28,7 @@ cbuffer DrawParams : register(b0)
 	int4 SlotParams1;
 	float4 BlanketWindow;
 	float4 DetailParams;
+	float4 BlanketFade;
 };
 
 Texture2D<float> Field : register(t0);
@@ -87,16 +88,23 @@ float GradientStep(float2 windowPosition)
 	return lerp(FieldParams1.w, FadeParams.w, WindowFade(windowPosition));
 }
 
+// blanket height before the player fade, fixed in the world, BlanketParams.xy carries the texel offset already over 128
+float BlanketRawAt(float2 windowPosition)
+{
+	precise float2 uv = windowPosition * (1.0 / 8192.0) + BlanketParams.xy;
+	return Blanket.SampleLevel(FieldSampler, uv, 0);
+}
+
+// zero past the blanket and while it is off, so no bounds test is needed
+float BlanketFadeAt(float2 windowPosition)
+{
+	precise float2 fromCentre = abs(windowPosition - BlanketFade.xy);
+	return saturate(max(fromCentre.x, fromCentre.y) * BlanketFade.z + BlanketFade.w);
+}
+
 float BlanketAt(float2 windowPosition)
 {
-	float raise = 0.0;
-	precise float2 inside = windowPosition - BlanketWindow.xy;
-	[branch] if (BlanketParams.z > 0.5 && all(inside >= 0.0) && all(inside < 8128.0))
-	{
-		precise float2 texel = windowPosition * (1.0 / 64.0) + BlanketParams.xy + 0.5;
-		raise = Blanket.SampleLevel(FieldSampler, texel * (1.0 / 128.0), 0);
-	}
-	return raise;
+	return BlanketRawAt(windowPosition) * BlanketFadeAt(windowPosition);
 }
 
 uint FieldKind(float2 windowPosition)

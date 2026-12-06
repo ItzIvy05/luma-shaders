@@ -199,7 +199,7 @@ namespace
 	}
 
 	// a water texel takes the lowest water above its bed, so a pool under a higher reach keeps its own level
-	void SetBlockWater(std::vector<float4>& a_texels, const std::vector<float>& a_heights, int32_t a_x, int32_t a_y, float a_height)
+	void SetBlockWater(std::vector<float>& a_texels, const std::vector<float>& a_heights, int32_t a_x, int32_t a_y, float a_height)
 	{
 		const int32_t vertexX = a_x / static_cast<int32_t>(WaterScale);
 		const int32_t vertexY = a_y / static_cast<int32_t>(WaterScale);
@@ -214,13 +214,13 @@ namespace
 		const float fy = static_cast<float>(a_y - vertexY * static_cast<int32_t>(WaterScale)) / WaterScale;
 		const float land = std::lerp(std::lerp(h00, h10, fx), std::lerp(h01, h11, fx), fy);
 		auto& texel = a_texels[static_cast<size_t>(a_y) * BlockTexels + static_cast<size_t>(a_x)];
-		if (a_height >= land && (texel.w == NoLand || a_height < texel.w)) {
-			texel.w = a_height;
+		if (a_height >= land && (texel == NoLand || a_height < texel)) {
+			texel = a_height;
 		}
 	}
 
 	// every water texel of the block inside the triangle seen from above takes its height there
-	void TraceWaterTriangle(std::vector<float4>& a_texels, const std::vector<float>& a_heights, int32_t a_originX, int32_t a_originY, const RE::NiPoint3& a_a, const RE::NiPoint3& a_b, const RE::NiPoint3& a_c)
+	void TraceWaterTriangle(std::vector<float>& a_texels, const std::vector<float>& a_heights, int32_t a_originX, int32_t a_originY, const RE::NiPoint3& a_a, const RE::NiPoint3& a_b, const RE::NiPoint3& a_c)
 	{
 		const float area = (a_b.x - a_a.x) * (a_c.y - a_a.y) - (a_b.y - a_a.y) * (a_c.x - a_a.x);
 		if (std::abs(area) < MinWaterArea) {
@@ -245,7 +245,7 @@ namespace
 		}
 	}
 
-	void TraceWaterBox(std::vector<float4>& a_texels, const std::vector<float>& a_heights, int32_t a_originX, int32_t a_originY, const float4& a_bounds, float a_height)
+	void TraceWaterBox(std::vector<float>& a_texels, const std::vector<float>& a_heights, int32_t a_originX, int32_t a_originY, const float4& a_bounds, float a_height)
 	{
 		const int32_t minX = std::max(static_cast<int32_t>(std::floor(a_bounds.x / WaterSpacing)) - a_originX, 0);
 		const int32_t minY = std::max(static_cast<int32_t>(std::floor(a_bounds.y / WaterSpacing)) - a_originY, 0);
@@ -691,6 +691,15 @@ ID3D11ShaderResourceView* IceCover::GetLandView()
 		return nullptr;
 	}
 	return landMap->srv.get();
+}
+
+// uploaded with the water, so it is read after GetLandView
+ID3D11ShaderResourceView* IceCover::GetLandVertexView() const
+{
+	if (!landVertexMap || perFrame.LandSize == 0) {
+		return nullptr;
+	}
+	return landVertexMap->srv.get();
 }
 
 void IceCover::ClearFootings()
@@ -1144,7 +1153,8 @@ IceCover::LandBlock IceCover::BuildLandBlock(const LandJob& a_job)
 {
 	static_assert(CellVertices == LAND_CELL_VERTICES && BlockTexels == LAND_BLOCK_TEXELS);
 	LandBlock block{ a_job.cellX, a_job.cellY, a_job.generation };
-	block.texels.assign(static_cast<size_t>(BlockTexels) * BlockTexels, float4(NoLand, 0.0f, 0.0f, NoLand));
+	block.water.assign(static_cast<size_t>(BlockTexels) * BlockTexels, NoLand);
+	block.vertices.assign(static_cast<size_t>(CellVertices) * CellVertices, float4(NoLand, 0.0f, 0.0f, 0.0f));
 	// water below every vertex around the cell is under the land, no texel would take it
 	float lowest = std::numeric_limits<float>::max();
 	for (const float height : a_job.heights) {
@@ -1159,7 +1169,7 @@ IceCover::LandBlock IceCover::BuildLandBlock(const LandJob& a_job)
 			if (height == NoLand) {
 				continue;
 			}
-			auto& vertex = block.texels[static_cast<size_t>(y * BlockTexels + x) * WaterScale];
+			auto& vertex = block.vertices[static_cast<size_t>(y * CellVertices + x)];
 			vertex.x = height;
 			vertex.y = Gradient(RingHeight(a_job.heights, x - 1, y), height, RingHeight(a_job.heights, x + 1, y));
 			vertex.z = Gradient(RingHeight(a_job.heights, x, y - 1), height, RingHeight(a_job.heights, x, y + 1));
@@ -1173,14 +1183,14 @@ IceCover::LandBlock IceCover::BuildLandBlock(const LandJob& a_job)
 			if (std::max({ points[i].z, points[i + 1].z, points[i + 2].z }) < lowest) {
 				continue;
 			}
-			TraceWaterTriangle(block.texels, a_job.heights, originX, originY, points[i], points[i + 1], points[i + 2]);
+			TraceWaterTriangle(block.water, a_job.heights, originX, originY, points[i], points[i + 1], points[i + 2]);
 		}
 	}
 	for (const auto& box : a_job.boxes) {
 		if (box.height < lowest) {
 			continue;
 		}
-		TraceWaterBox(block.texels, a_job.heights, originX, originY, box.bounds, box.height);
+		TraceWaterBox(block.water, a_job.heights, originX, originY, box.bounds, box.height);
 	}
 	return block;
 }
@@ -1225,7 +1235,7 @@ void IceCover::UploadLand()
 		texDesc.Height = size;
 		texDesc.MipLevels = 1;
 		texDesc.ArraySize = 1;
-		texDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+		texDesc.Format = DXGI_FORMAT_R32_FLOAT;
 		texDesc.SampleDesc.Count = 1;
 		texDesc.Usage = D3D11_USAGE_DEFAULT;
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -1237,6 +1247,14 @@ void IceCover::UploadLand()
 
 		landMap = std::make_unique<Texture2D>(texDesc, "IceCover::LandMap");
 		landMap->CreateSRV(srvDesc);
+
+		texDesc.Width = perFrame.LandSize;
+		texDesc.Height = perFrame.LandSize;
+		texDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+		srvDesc.Format = texDesc.Format;
+
+		landVertexMap = std::make_unique<Texture2D>(texDesc, "IceCover::LandVertexMap");
+		landVertexMap->CreateSRV(srvDesc);
 	}
 	if (!landReady.exchange(false, std::memory_order_acquire)) {
 		return;
@@ -1259,7 +1277,11 @@ void IceCover::UploadLand()
 		const uint32_t left = slot % landGrid.width * LAND_BLOCK_TEXELS;
 		const uint32_t top = slot / landGrid.width * LAND_BLOCK_TEXELS;
 		const D3D11_BOX box{ left, top, 0, left + LAND_BLOCK_TEXELS, top + LAND_BLOCK_TEXELS, 1 };
-		globals::d3d::context->UpdateSubresource(landMap->resource.get(), 0, &box, block.texels.data(), LAND_BLOCK_TEXELS * sizeof(float4), 0);
+		globals::d3d::context->UpdateSubresource(landMap->resource.get(), 0, &box, block.water.data(), LAND_BLOCK_TEXELS * sizeof(float), 0);
+		const uint32_t vertexLeft = slot % landGrid.width * LAND_CELL_VERTICES;
+		const uint32_t vertexTop = slot / landGrid.width * LAND_CELL_VERTICES;
+		const D3D11_BOX vertexBox{ vertexLeft, vertexTop, 0, vertexLeft + LAND_CELL_VERTICES, vertexTop + LAND_CELL_VERTICES, 1 };
+		globals::d3d::context->UpdateSubresource(landVertexMap->resource.get(), 0, &vertexBox, block.vertices.data(), LAND_CELL_VERTICES * sizeof(float4), 0);
 		perFrame.ValidBlocks[slot / 32] |= 1u << (slot % 32);
 	}
 }
@@ -1486,6 +1508,8 @@ void IceCover::Prepass()
 	// lighting reads the placed water under its snow even when nothing is frozen
 	ID3D11ShaderResourceView* landView = GetLandView();
 	globals::d3d::context->PSSetShaderResources(LAND_SLOT, 1, &landView);
+	ID3D11ShaderResourceView* vertexView = GetLandVertexView();
+	globals::d3d::context->PSSetShaderResources(LAND_VERTEX_SLOT, 1, &vertexView);
 	UpdateShaders();
 	if (perFrame.LakeCount == 0 && !perFrame.FarIce) {
 		return;
@@ -1585,6 +1609,8 @@ void IceCover::RunProbes(ID3D11ComputeShader* a_shader, ID3D11Buffer* a_staging)
 	context->CSSetShaderResources(DETAIL_SLOT, 1, &detailView);
 	ID3D11ShaderResourceView* landView = GetLandView();
 	context->CSSetShaderResources(LAND_SLOT, 1, &landView);
+	ID3D11ShaderResourceView* vertexView = GetLandVertexView();
+	context->CSSetShaderResources(LAND_VERTEX_SLOT, 1, &vertexView);
 	ID3D11UnorderedAccessView* uav = probeBuffer->uav.get();
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 	context->CSSetShader(a_shader, nullptr, 0);
@@ -1598,6 +1624,7 @@ void IceCover::RunProbes(ID3D11ComputeShader* a_shader, ID3D11Buffer* a_staging)
 	context->CSSetShaderResources(BREAK_MAP_SLOT, 1, &nullSrv);
 	context->CSSetShaderResources(DETAIL_SLOT, 1, &nullSrv);
 	context->CSSetShaderResources(LAND_SLOT, 1, &nullSrv);
+	context->CSSetShaderResources(LAND_VERTEX_SLOT, 1, &nullSrv);
 	ID3D11Buffer* nullBuffer = nullptr;
 	context->CSSetConstantBuffers(0, 1, &nullBuffer);
 	context->CSSetConstantBuffers(6, 1, &nullBuffer);

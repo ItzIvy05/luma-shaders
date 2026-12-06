@@ -1,39 +1,46 @@
 namespace IceCover
 {
-	// placed water every 32 units in w, every fourth texel a land vertex 128 units apart with its height in x and slope in yz, wrapped around the world one cell to a block (IceCover::UploadLand)
-	Texture2D<float4> LandHeights : register(t108);
+	// placed water every 32 units, wrapped around the world one cell to a block (IceCover::UploadLand)
+	Texture2D<float> PlacedWater : register(t108);
 
 	static const float LandSpacing = 128.0;
 	static const int WaterScale = 4;
 	static const float WaterSpacing = LandSpacing / WaterScale;
 	static const float NoLand = -1.0e6;
 	static const int BlockVertices = 32;
-	static const int BlockTexels = BlockVertices * WaterScale;
 
 	int GetWaterSize()
 	{
 		return int(SharedData::iceCoverSettings.LandSize) * WaterScale;
 	}
 
-	// where the grid's corner lies in the wrapped map
-	uint2 GetLandWrap()
+	// where the grid's corner lies in a wrapped map of scale texels to a land vertex
+	uint2 GetLandWrap(int scale)
 	{
-		const int size = GetWaterSize();
-		const int2 wrap = SharedData::iceCoverSettings.LandOrigin * WaterScale % size;
-		return uint2(wrap + size * int2(wrap < 0));
+		const uint size = SharedData::iceCoverSettings.LandSize * uint(scale);
+		const int2 origin = SharedData::iceCoverSettings.LandOrigin * scale;
+		const uint2 wrap = uint2(abs(origin)) % size;
+		return origin < 0 ? (size - wrap) % size : wrap;
 	}
 
-	// a texel of the loaded grid counted from its corner, callers keep it inside the grid, NoLand while its cell's block is still being built
-	float4 LoadLand(int2 texel)
+	// where a texel of the loaded grid counted from its corner is stored, false while its cell's block is still being built
+	bool WrapLand(int2 texel, int scale, out uint2 stored)
 	{
-		const uint size = uint(GetWaterSize());
-		uint2 stored = uint2(texel) + GetLandWrap();
+		const uint size = SharedData::iceCoverSettings.LandSize * uint(scale);
+		stored = uint2(texel) + GetLandWrap(scale);
 		stored -= size * uint2(stored >= size);
-		const uint2 block = stored / uint(BlockTexels);
+		const uint2 block = stored / uint(BlockVertices * scale);
 		const uint index = block.y * (SharedData::iceCoverSettings.LandSize / uint(BlockVertices)) + block.x;
-		if (((SharedData::iceCoverSettings.ValidBlocks[index >> 7][(index >> 5) & 3] >> (index & 31)) & 1) == 0)
+		return ((SharedData::iceCoverSettings.ValidBlocks[index >> 7][(index >> 5) & 3] >> (index & 31)) & 1) != 0;
+	}
+
+	// callers keep the texel inside the grid, NoLand while its cell's block is still being built
+	float LoadWater(int2 texel)
+	{
+		uint2 stored;
+		if (!WrapLand(texel, WaterScale, stored))
 			return NoLand;
-		return LandHeights.Load(int3(stored, 0));
+		return PlacedWater.Load(int3(stored, 0));
 	}
 
 	// highest placed water at the four water texels around this point, the rivers and ponds the cell water height misses, traced from their meshes
@@ -43,11 +50,23 @@ namespace IceCover
 		const int2 texel = int2(floor(position / WaterSpacing)) - SharedData::iceCoverSettings.LandOrigin * WaterScale;
 		if (any(texel < 0) || any(texel >= size - 1))
 			return NoLand;
-		const float4 water = float4(LoadLand(texel).w, LoadLand(texel + int2(1, 0)).w, LoadLand(texel + int2(0, 1)).w, LoadLand(texel + int2(1, 1)).w);
+		const float4 water = float4(LoadWater(texel), LoadWater(texel + int2(1, 0)), LoadWater(texel + int2(0, 1)), LoadWater(texel + int2(1, 1)));
 		return max(max(water.x, water.y), max(water.z, water.w));
 	}
 
 #if !defined(ICE_COVER_LAND_ONLY)
+	// land vertices 128 units apart, height in x and slope in yz, wrapped the same way one cell to a block (IceCover::UploadLand)
+	Texture2D<float4> LandVertices : register(t104);
+
+	// callers keep the vertex inside the grid, NoLand while its cell's block is still being built
+	float4 LoadVertex(int2 vertex)
+	{
+		uint2 stored;
+		if (!WrapLand(vertex, 1, stored))
+			return NoLand;
+		return LandVertices.Load(int3(stored, 0));
+	}
+
 	// break map packs the minute a spot broke in the high 24 bits and the hit strength in the low 8
 	Texture2D<uint> BreakMap : register(t75);
 	// baked at load: slice 0 shard centre offset, edge distance and random, slice 1 shore noise in y, slice 2 ice haze and normal xy, slice 3 distance to the crack centre lines, their strength and the way to them
@@ -201,10 +220,10 @@ namespace IceCover
 		if (any(texel < 0) || any(texel >= int(SharedData::iceCoverSettings.LandSize) - 1))
 			return float3(NoLand, 0.0, 0.0);
 		const float2 f = local - corner;
-		const float4 h00 = LoadLand(texel * WaterScale);
-		const float4 h10 = LoadLand((texel + int2(1, 0)) * WaterScale);
-		const float4 h01 = LoadLand((texel + int2(0, 1)) * WaterScale);
-		const float4 h11 = LoadLand((texel + int2(1, 1)) * WaterScale);
+		const float4 h00 = LoadVertex(texel);
+		const float4 h10 = LoadVertex(texel + int2(1, 0));
+		const float4 h01 = LoadVertex(texel + int2(0, 1));
+		const float4 h11 = LoadVertex(texel + int2(1, 1));
 		const float2 slope = lerp(lerp(h00.yz, h10.yz, f.x), lerp(h01.yz, h11.yz, f.x), f.y);
 		if (((texel.x + texel.y) & 1) == 0) {
 			if (f.x > f.y)

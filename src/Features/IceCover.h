@@ -28,6 +28,7 @@ private:
 	static constexpr uint32_t LAND_CELL_VERTICES = 32;
 	// a cell's share of the land map, its far edge is the next cell's first row
 	static constexpr uint32_t LAND_BLOCK_TEXELS = 128;
+	static constexpr uint32_t LAND_VERTEX_SLOT = 104;
 	static constexpr uint32_t MAX_LAND_BLOCKS = 256;
 	static constexpr uint32_t MAX_FOOTINGS = 64;
 	static constexpr uint32_t MAX_PROBES = MAX_FOOTINGS;
@@ -113,7 +114,7 @@ public:
 	/** @brief Queues a fire hit; it breaks the ice when it lands on a frozen lake, or where its flight crossed one. */
 	void QueueFire(const RE::NiPoint3& a_position, const RE::NiPoint3& a_velocity, float a_radius);
 
-	/** @brief Land heights, slopes and placed water around the player, for snow fading under rivers and ponds. */
+	/** @brief Placed water around the player, for snow fading under rivers and ponds. */
 	ID3D11ShaderResourceView* GetLandView();
 
 	void SetupResources();
@@ -193,7 +194,9 @@ private:
 		int32_t cellX = 0;
 		int32_t cellY = 0;
 		uint32_t generation = 0;
-		std::vector<float4> texels;
+		std::vector<float> water;
+		// height in x and slope in yz
+		std::vector<float4> vertices;
 	};
 
 	// where an actor was probed and what the ice there showed
@@ -249,6 +252,7 @@ private:
 	bool HasLandJobs() const;
 	void RunLandWorker(std::stop_token a_stop);
 	void UploadLand();
+	ID3D11ShaderResourceView* GetLandVertexView() const;
 	void GatherActors(const RE::NiPoint3& a_eye);
 	void AddActor(RE::Actor* a_actor, const RE::NiPoint3& a_eye);
 	void DrainFires();
@@ -294,8 +298,10 @@ private:
 	std::mutex fireLock;
 	std::unique_ptr<Texture2D> breakMap;
 	std::unique_ptr<Texture2D> detailMap;
-	// w the placed water every 32 units, every fourth texel a land vertex with its height in x and slope in yz, stored wrapped around the world so it never moves with the grid
+	// the placed water every 32 units, stored wrapped around the world so it never moves with the grid
 	std::unique_ptr<Texture2D> landMap;
+	// every land vertex with its height in x and slope in yz, wrapped the same way
+	std::unique_ptr<Texture2D> landVertexMap;
 	std::vector<WaterBox> waterBoxes;
 	std::vector<WaterMesh> waterMeshes;
 	std::vector<LandMesh> landMeshes;

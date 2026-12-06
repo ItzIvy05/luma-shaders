@@ -27,4 +27,11 @@ cbuffer UpdateParams : register(b0)
 	float4 StampBounds[MAX_STAMPS];
 };
 
+// zero past the blanket the texture was last built for, so no bounds test is needed
+float BlanketFadeAt(float2 windowPosition)
+{
+	const float2 fromCentre = abs(windowPosition - BlanketFade.xy);
+	return saturate(max(fromCentre.x, fromCentre.y) * BlanketFade.z + BlanketFade.w);
+}
+
 #endif

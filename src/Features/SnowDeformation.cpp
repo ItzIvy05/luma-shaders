@@ -191,9 +191,20 @@ namespace
 		int32_t SlotParams1[4];
 		float4 BlanketWindow;
 		float4 DetailParams;
+		float4 BlanketFade;
 	};
 	STATIC_ASSERT_ALIGNAS_16(DrawParams);
-	static_assert(sizeof(DrawParams) == 19 * 16);
+	static_assert(sizeof(DrawParams) == 20 * 16);
+
+	// blanket fade as scale and bias on the distance from its centre, zero without a blanket
+	float4 BlanketFadeConstants(bool a_valid, const RE::NiPoint3& a_centre, double a_originX, double a_originY)
+	{
+		if (!a_valid) {
+			return {};
+		}
+		constexpr float scale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
+		return { static_cast<float>(static_cast<double>(a_centre.x) - a_originX), static_cast<float>(static_cast<double>(a_centre.y) - a_originY), scale, 1.0f - kBlanketFadeStart * scale };
+	}
 
 	struct TileEntry
 	{
@@ -1399,8 +1410,7 @@ void SnowDeformation::MeasureBlanket()
 			result.hasLand = true;
 			if (tes->GetLandHeight(point, landZ) && std::isfinite(landZ)) {
 				result.landZ = landZ;
-				const auto texture = tes->GetLandTexture(point);
-				result.snow = IsVanillaSnow(texture) ? 1.0f : 0.0f;
+				result.snow = SnowShare(tes, point);
 				result.road = RoadShare(tes, point);
 				landValid = true;
 			}
@@ -1987,7 +1997,8 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		updateParams.BlanketCell[1] = blanketMinY;
 		updateParams.BlanketShape = { blanketHeight, firmRoads ? 1.0f : 0.0f, blanketActive ? 1.0f : 0.0f, 0.0f };
 		updateParams.SurfaceKeep = a_surfaceKeep;
-		updateParams.BlanketFade = { static_cast<float>(static_cast<double>(blanketCentre.x) - originX), static_cast<float>(static_cast<double>(blanketCentre.y) - originY), kBlanketFadeStart, 1.0f / (kBlanketFadeEnd - kBlanketFadeStart) };
+		// the texture these passes read is the one built last frame, around its own centre
+		updateParams.BlanketFade = BlanketFadeConstants(blanketTextureValid, blanketTextureCentre, originX, originY);
 		updateParams.Coarse = { static_cast<float>(originX - coarseOriginX), static_cast<float>(originY - coarseOriginY), coarse ? 1.0f / coarse->cellSize : 0.0f, a_deltaTime };
 		updateConstants->Update(updateParams);
 
@@ -2040,6 +2051,8 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(blanketCS.get(), nullptr, 0);
 			context->Dispatch(kBlanketTexels / 8, kBlanketTexels / 8, 1);
+			blanketTextureCentre = blanketCentre;
+			blanketTextureValid = true;
 		}
 		globals::profiler->EndPass();
 
@@ -2199,6 +2212,8 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 	const float height = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	const bool wasActive = blanketActive;
 	const float lastHeight = blanketHeight;
+	const int32_t lastMinX = blanketMinX;
+	const int32_t lastMinY = blanketMinY;
 	blanketActive = false;
 	blanketHeight = height;
 
@@ -2324,7 +2339,7 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 		blanketActive = blanketReady > 0 && (vanillaSnow || snowCoverPossible);
 	}
 
-	if (blanketActive != wasActive || (blanketActive && blanketHeight != lastHeight))
+	if (blanketActive != wasActive || (blanketActive && blanketHeight != lastHeight) || blanketMinX != lastMinX || blanketMinY != lastMinY)
 		++fieldSerial;
 }
 
@@ -2619,8 +2634,9 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 	const double blanketPeriod = static_cast<double>(kBlanketTexels);
 	const double blanketOffsetX = std::fmod(originX / kBlanketCell, blanketPeriod);
 	const double blanketOffsetY = std::fmod(originY / kBlanketCell, blanketPeriod);
-	params.BlanketParams = { static_cast<float>(blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX), static_cast<float>(blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY), blanket ? 1.0f : 0.0f, 1.0f / (kBlanketSpacing * spacingScale) };
-	params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketMinY) * kBlanketCell - originY), 0.0f, 0.0f };
+	params.BlanketParams = { static_cast<float>(((blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX) + 0.5) / blanketPeriod), static_cast<float>(((blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY) + 0.5) / blanketPeriod), blanket ? 1.0f : 0.0f, 1.0f / (kBlanketSpacing * spacingScale) };
+	params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketMinY) * kBlanketCell - originY), blanket ? 1.0f / std::max(blanketHeight, 1.0f) : 0.0f, 0.0f };
+	params.BlanketFade = BlanketFadeConstants(blanket, blanketCentre, originX, originY);
 	params.SlotParams[0] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1));
 	params.SlotParams[1] = static_cast<int32_t>(static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1));
 	params.SlotParams[2] = kWindowTiles;
@@ -3186,10 +3202,37 @@ float SnowDeformation::VertexRoadShare(const RE::TESObjectLAND::LoadedLandData& 
 	return std::min(road, 1.0f);
 }
 
+float SnowDeformation::VertexSnowShare(const RE::TESObjectLAND::LoadedLandData& a_data, uint32_t a_quad, uint32_t a_vertex) const
+{
+	float layers = 0.0f;
+	float snow = 0.0f;
+	for (uint32_t layer = 0; layer < 5; ++layer) {
+		const float percent = static_cast<float>(static_cast<uint8_t>(a_data.percents[a_quad][a_vertex][layer])) / 255.0f;
+		layers += percent;
+		if (IsVanillaSnow(a_data.quadTextures[a_quad][layer])) {
+			snow += percent;
+		}
+	}
+	if (IsVanillaSnow(a_data.defQuadTextures[a_quad])) {
+		snow += std::max(1.0f - layers, 0.0f);
+	}
+	return std::min(snow, 1.0f);
+}
+
 float SnowDeformation::RoadShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const
 {
 	if (roadTextures.empty())
 		return 0.0f;
+	return LandShare(a_tes, a_point, &SnowDeformation::VertexRoadShare);
+}
+
+float SnowDeformation::SnowShare(RE::TES* a_tes, const RE::NiPoint3& a_point) const
+{
+	return LandShare(a_tes, a_point, &SnowDeformation::VertexSnowShare);
+}
+
+float SnowDeformation::LandShare(RE::TES* a_tes, const RE::NiPoint3& a_point, VertexShare a_share) const
+{
 	const auto cell = a_tes->GetCell(a_point);
 	if (!cell || !cell->IsExteriorCell())
 		return 0.0f;
@@ -3210,8 +3253,8 @@ float SnowDeformation::RoadShare(RE::TES* a_tes, const RE::NiPoint3& a_point) co
 	const uint32_t x = std::min(static_cast<uint32_t>(vertexX), 15u);
 	const uint32_t y = std::min(static_cast<uint32_t>(vertexY), 15u);
 	const uint32_t vertex = y * 17 + x;
-	const float bottom = std::lerp(VertexRoadShare(*data, quad, vertex), VertexRoadShare(*data, quad, vertex + 1), vertexX - static_cast<float>(x));
-	const float top = std::lerp(VertexRoadShare(*data, quad, vertex + 17), VertexRoadShare(*data, quad, vertex + 18), vertexX - static_cast<float>(x));
+	const float bottom = std::lerp((this->*a_share)(*data, quad, vertex), (this->*a_share)(*data, quad, vertex + 1), vertexX - static_cast<float>(x));
+	const float top = std::lerp((this->*a_share)(*data, quad, vertex + 17), (this->*a_share)(*data, quad, vertex + 18), vertexX - static_cast<float>(x));
 	return std::lerp(bottom, top, vertexY - static_cast<float>(y));
 }
 

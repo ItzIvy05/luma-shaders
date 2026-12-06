@@ -27,14 +27,9 @@ float BeforeAt(int2 texel)
 	return FieldBefore.Load(int3(texel & (FIELD_TEXELS - 1), 0));
 }
 
-float RaiseAt(float2 worldPosition)
+float RaiseAt(float2 worldPosition, float2 windowPosition)
 {
-	const float2 cell = worldPosition * (1.0 / BLANKET_CELL);
-	const int2 inside = (int2)floor(cell) - BlanketCell.xy;
-	float raise = 0.0;
-	[branch] if (all(inside >= 0) && all(inside < BLANKET_TEXELS - 1))
-		raise = BlanketRaise.SampleLevel(FieldSampler, (cell + 0.5) * (1.0 / BLANKET_TEXELS), 0);
-	return raise;
+	return BlanketRaise.SampleLevel(FieldSampler, worldPosition * (1.0 / (BLANKET_CELL * BLANKET_TEXELS)) + 0.5 / BLANKET_TEXELS, 0) * BlanketFadeAt(windowPosition);
 }
 
 float RoadAt(float2 worldPosition)
@@ -42,10 +37,9 @@ float RoadAt(float2 worldPosition)
 	float road = 0.0;
 	[branch] if (BlanketShape.y > 0.5)
 	{
-		const float2 cell = worldPosition * (1.0 / BLANKET_CELL);
-		const int2 inside = (int2)floor(cell) - BlanketCell.xy;
-		[branch] if (all(inside >= 0) && all(inside < BLANKET_TEXELS - 1))
-			road = LandGrid.SampleLevel(FieldSampler, (cell + 0.5) * (1.0 / BLANKET_TEXELS), 0).w;
+		const uint2 inside = uint2((int2)floor(worldPosition * (1.0 / BLANKET_CELL)) - BlanketCell.xy);
+		[branch] if (all(inside < BLANKET_TEXELS - 1))
+			road = LandGrid.SampleLevel(FieldSampler, worldPosition * (1.0 / (BLANKET_CELL * BLANKET_TEXELS)) + 0.5 / BLANKET_TEXELS, 0).w;
 	}
 	return saturate(road);
 }
@@ -231,7 +225,7 @@ float StampDistance(float2 delta, float4 stamp, float4 shape)
 		[branch] if (surface.w > 0.5 || carve > 0.0)
 		{
 			if (raise < 0.0)
-				raise = RaiseAt(worldPosition);
+				raise = RaiseAt(worldPosition, windowPosition);
 			carve = surface.w > 0.5 ? max(raise - (surface.w - 1.0), 0.0) : min(carve, raise);
 		}
 		if (keep < 0.0)
