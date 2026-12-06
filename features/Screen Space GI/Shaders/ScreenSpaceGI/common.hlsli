@@ -44,6 +44,18 @@ cbuffer SSGICB : register(b1)
 	float DiffuseCubemapMult;
 	uint UseDynamicCubemap;
 	uint MultiBounceMode;
+
+	uint NoiseFrameIndex;
+	uint ResetHistory;
+	float NearRadius;
+	float MaxHistoryFrames;
+
+	float2 PrevFrameDim;
+	uint2 ProbeGridDim;
+
+	uint2 PrevProbeGridDim;
+	uint AdaptiveMax;
+	uint ProbeCount;
 };
 
 SamplerState samplerPointClamp : register(s0);
@@ -79,25 +91,6 @@ float4 filterInf(float4 v) { return float4(filterInf(v.x), filterInf(v.y), filte
 #define OUT_FRAME_DIM FrameDim
 #define RCP_OUT_FRAME_DIM RcpFrameDim
 #define OUT_FRAME_SCALE frameScale
-
-// half res denoise traces the nearest pixel of each 2x2 block, so thin foliage keeps its sample under jitter
-uint2 LowResPixel(Texture2D<float> depth, uint2 block)
-{
-	const uint2 origin = block * 2u;
-	const uint2 last = uint2(FrameDim) - 1u;
-	uint2 best = origin;
-	float bestZ = 1e30;
-	[unroll] for (uint i = 0; i < 4; i++)
-	{
-		const uint2 px = min(origin + uint2(i & 1u, i >> 1u), last);
-		const float z = depth[px];
-		if (z > FP_Z && z < bestZ) {
-			bestZ = z;
-			best = px;
-		}
-	}
-	return best;
-}
 
 ///////////////////////////////////////////////////////////////////////////////
 

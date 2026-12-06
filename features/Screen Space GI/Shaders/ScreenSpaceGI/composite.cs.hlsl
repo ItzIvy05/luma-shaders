@@ -1,6 +1,6 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/SharedData.hlsli"
-#include "NRD/NRDReblurSH.hlsli"
+#include "ScreenSpaceGI/output.hlsli"
 
 Texture2D<unorm float3> AlbedoTexture : register(t0);
 // 24/32-bit depth: TerrainBlending ON -> R32_FLOAT (no unorm),
@@ -12,25 +12,13 @@ Texture2D<unorm float> DepthTexture : register(t2);
 #endif
 
 Texture2D<float4> SsgiTexture : register(t3);
-#if defined(SSGI_SH)
-Texture2D<float4> SsgiSH1Texture : register(t4);
-#endif
 Texture2D<float3> MasksTexture : register(t5);
 
 RWTexture2D<float4> MainRW : register(u0);
 
 float3 SampleSSGIIL(uint2 pixCoord)
 {
-#if defined(SSGI_SH)
-	NRD_SG sg = REBLUR_BackEnd_UnpackSh(SsgiTexture[pixCoord], SsgiSH1Texture[pixCoord]);
-	// The tracer stores cosine-convolved diffuse illumination in SH0. SH1 is a
-	// directional moment for denoising, not an incident lobe to shade again.
-	float3 radiance = _NRD_YCoCgToLinear(float3(sg.c0, sg.chroma));
-#else
-	float normHitDist;
-	float3 radiance;
-	REBLUR_BackEnd_UnpackRadianceAndNormHitDist(SsgiTexture[pixCoord], radiance, normHitDist);
-#endif
+	const float3 radiance = YCoCgToLinear(SsgiTexture[pixCoord].xyz);
 	return max(0, radiance);
 }
 
@@ -77,7 +65,7 @@ float3 SampleSSGIILSkin(uint2 pixCoord)
 		ssgiIl *= 1.0 + clamp(MasksTexture[dispatchID.xy].z, 0.0, 8.0);
 
 	float4 mainColor = MainRW[dispatchID.xy];
-	float3 linDiffuseColor = ColorManagement::SceneToLinear(mainColor.xyz);
+	float3 linDiffuseColor = ColorManagement::SceneToLinear(PreExposure::Decode(mainColor.xyz));
 	linDiffuseColor += ssgiIl * linAlbedo;
-	MainRW[dispatchID.xy] = float4(ColorManagement::LinearToScene(linDiffuseColor), mainColor.a);
+	MainRW[dispatchID.xy] = float4(PreExposure::Encode(ColorManagement::LinearToScene(linDiffuseColor)), mainColor.a);
 }

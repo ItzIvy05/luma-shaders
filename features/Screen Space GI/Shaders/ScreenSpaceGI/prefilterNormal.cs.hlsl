@@ -55,7 +55,7 @@ groupshared float2 g_scratchNormal[8][8];
 	outNormal0[pixCoord + uint2(1, 0)] = normal1;
 	outNormal0[pixCoord + uint2(0, 1)] = normal2;
 	outNormal0[pixCoord + uint2(1, 1)] = normal3;
-	[branch] if (MultiBounceMode != 0)
+	// probe resolve always reads it for its own history
 	{
 		WriteCurrentGeometry(pixCoord + uint2(0, 0), normal0);
 		WriteCurrentGeometry(pixCoord + uint2(1, 0), normal1);

@@ -41,12 +41,7 @@ SamplerState LinearSampler : register(s0);
 #endif
 
 #if defined(SSGI)
-#	include "NRD/NRDReblurSH.hlsli"
-
 Texture2D<float4> SsgiTexture : register(t10);
-#	if defined(SSGI_SH)
-Texture2D<float4> SsgiSH1Texture : register(t11);
-#	endif
 
 float GetSpecularOcclusionFromAmbientOcclusion(float NdotV, float ao, float roughness)
 {
@@ -60,15 +55,7 @@ bool IsSkinMask(float2 mask)
 
 float SampleSSGIAO(uint2 pixCoord)
 {
-#	if defined(SSGI_SH)
-	NRD_SG sg = REBLUR_BackEnd_UnpackSh(SsgiTexture[pixCoord], SsgiSH1Texture[pixCoord]);
-	return saturate(sg.normHitDist);
-#	else
-	float normHitDist;
-	float3 radiance;
-	REBLUR_BackEnd_UnpackRadianceAndNormHitDist(SsgiTexture[pixCoord], radiance, normHitDist);
-	return saturate(normHitDist);
-#	endif
+	return saturate(SsgiTexture[pixCoord].w);
 }
 
 float SampleSSGIAOSkin(uint2 pixCoord)
@@ -141,10 +128,25 @@ float SampleSSGIAOSkin(uint2 pixCoord)
 	float3 linDiffuseColor = ColorManagement::SceneToLinear(diffuseColor);
 	float3 normalWS = normalize(mul(FrameBuffer::CameraViewInverse, float4(normalVS, 0)).xyz);
 
+#if defined(DYNAMIC_CUBEMAPS)
+	float3 reflectance = ReflectanceTexture[dispatchID.xy];
+	const bool hasReflectance = any(reflectance > 0.0);
+#endif
+
 #if defined(SKYLIGHTING)
 	float3 positionMS = positionWS.xyz;
+	bool needsSkylighting = false;
+#	if defined(DYNAMIC_CUBEMAPS)
+	needsSkylighting = hasReflectance;
+#	endif
+#	if defined(SSGI) && defined(IBL)
+	if (SharedData::ssgiSettings.Enabled != 0 && SharedData::ssgiSettings.ReplaceAmbient == 0 && SharedData::iblSettings.EnableIBL)
+		needsSkylighting = true;
+#	endif
+	sh2 skylightingSH = 0;
 	// Normal-biased, like forward Lighting.hlsl: a reflection-vector bias slides along grazing surfaces and shows the probe grid.
-	sh2 skylightingSH = Skylighting::Sample(positionMS, normalWS);
+	[branch] if (needsSkylighting)
+		skylightingSH = Skylighting::Sample(positionMS, normalWS);
 #endif
 
 	float ssgiAo = 1.0;
@@ -218,9 +220,7 @@ float SampleSSGIAOSkin(uint2 pixCoord)
 
 #if defined(DYNAMIC_CUBEMAPS)
 
-	float3 reflectance = ReflectanceTexture[dispatchID.xy];
-
-	if (any(reflectance > 0.0)) {
+	if (hasReflectance) {
 		float3 V = -normalize(positionWS.xyz);
 		float3 R = reflect(-V, normalWS);
 

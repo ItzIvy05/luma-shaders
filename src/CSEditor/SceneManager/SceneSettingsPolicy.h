@@ -72,9 +72,8 @@ namespace SceneSettingsPolicy
 		{ "ScreenSpaceGI", "HalfRes" },
 		{ "ScreenSpaceGI", "QuarterRes" },
 		{ "ScreenSpaceGI", "EnableGI" },
-		{ "ScreenSpaceGI", "EnableSH" },
-		{ "ScreenSpaceGI", "EnableREBLUR" },
-		{ "ScreenSpaceGI", "HalfResDenoise" },
+		{ "ScreenSpaceGI", "ProbeGI" },
+		{ "ScreenSpaceGI", "ProbeSlices" },
 		// Debug section: backend log verbosity, read only at startup
 		{ "Upscaling", "streamlineLogLevel" },
 		{ "VolumetricLighting" },
