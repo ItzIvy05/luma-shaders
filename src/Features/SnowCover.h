@@ -37,8 +37,8 @@ private:
 	static constexpr float2 DEFAULT_MAP_MAX = float2(253952.0, -176128.0);
 	static constexpr float DEFAULT_SUMMER_HEIGHT_OFFSET = 20000.0f;
 	static constexpr float DEFAULT_WINTER_HEIGHT_OFFSET = -20000.0f;
-	static constexpr float DEFAULT_SUMMER_SNOW_ALTITUDE = 2000.0f;
-	static constexpr float DEFAULT_WINTER_SNOW_ALTITUDE = -18000.0f;
+	static constexpr float DEFAULT_SUMMER_SNOW_ALTITUDE = 1000.0f;
+	static constexpr float DEFAULT_WINTER_SNOW_ALTITUDE = -19500.0f;
 	static constexpr uint DEFAULT_PEAK_SUMMER_MONTH = 6;
 	static constexpr uint DEFAULT_PEAK_WINTER_MONTH = 0;
 	static constexpr uint32_t FIRST_SRV_SLOT = 38;
