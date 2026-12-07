@@ -21,11 +21,11 @@ float EdgeFactor(float3 a, float3 b, float endActivity, float endBlanket)
 	[branch] if (activity > 0.0 || blanket > 0.01)
 	{
 		precise float distance = length((a + b) * 0.5 - EyePosition.xyz);
-		precise float range = max(1.0, distance * TessParams.z);
 		precise float edge = length(b - a);
 		precise float pixelsPerUnit = DetailParams.x / max(distance, 1.0);
 		precise float fineFactor = clamp(edge * min(TessParams.y, pixelsPerUnit * DetailParams.y), 1.0, TessParams.x);
-		precise float blanketFactor = blanket > 0.01 ? clamp(edge * BlanketParams.w / range, 1.0, TessParams.x) : 1.0;
+		// fixed density over the whole blanket: the burial interpolated from these vertices must not change with eye distance
+		precise float blanketFactor = blanket > 0.01 ? clamp(edge * BlanketParams.w, 1.0, TessParams.x) : 1.0;
 		factor = lerp(blanketFactor, fineFactor, saturate(activity * min(RangeParams.w, pixelsPerUnit * DetailParams.z)));
 	}
 	// nearest power of two, so the vertices stay put in the world as the eye moves and only gain or lose every other one far apart
