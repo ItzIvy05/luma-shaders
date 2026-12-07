@@ -2601,12 +2601,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			rooftopLift = SnowCover::GetRooftopLift(input.ModelPosition.z, snowSkyVisibility);
 		}
 #		endif
-		// the cell water misses placed rivers and ponds, their beds stay bare too
-		const float snowWaterHeight = max(waterHeight, IceCover::GetPlacedWater(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, SampColorSampler) - FrameBuffer::CameraPosAdjust.z);
+		// the cell water misses placed rivers and ponds, they are traced only where their bed lies under them so their snow fades from the waterline down, scaled into the cell water's fade
+		const float snowPlacedWater = IceCover::GetPlacedWater(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, SampColorSampler) - FrameBuffer::CameraPosAdjust.z;
+		const float snowWaterDist = min(input.WorldPosition.z - waterHeight, (input.WorldPosition.z - snowPlacedWater) * ((SnowCover::WaterFadeDepth + SnowCover::WaterFadeHeight) / SnowCover::WaterFadeHeight) + SnowCover::WaterFadeDepth);
 #		if defined(TRUE_PBR)
-		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowEnvironment, snowOcclusion, input.WorldPosition.z - snowWaterHeight, length(viewPosition.xyz), rooftopLift, snowBuried);
+		snowFactor = SnowCover::ApplySnowPBR(material, snowNormal, disp, adjustedWorldPos, snowEnvironment, snowOcclusion, snowWaterDist, length(viewPosition.xyz), rooftopLift, snowBuried);
 #		else
-		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowEnvironment, snowOcclusion, input.WorldPosition.z - snowWaterHeight, length(viewPosition.xyz), rooftopLift, snowBuried);
+		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowEnvironment, snowOcclusion, snowWaterDist, length(viewPosition.xyz), rooftopLift, snowBuried);
 #		endif
 #		if defined(MODELSPACENORMALS) && !defined(SKINNED)
 		float2 snowFactorGrad = float2(ddx_fine(snowFactor), ddy_fine(snowFactor));

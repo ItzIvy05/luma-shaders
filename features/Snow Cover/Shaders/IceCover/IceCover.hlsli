@@ -491,7 +491,23 @@ namespace IceCover
 	static const float FreezeSnowAmount = 0.5;
 	static const float SeaHeightTolerance = 1.0;
 
-	// distant water frozen by the same seasonal snow line IceCover::AddLake uses, with the same sheet as the lakes
+	// seasonal snow at a point, filtered as SnowCover::SeasonalSnowAt reads the map so the cpu and the shader freeze the same water
+	float GetSeasonalSnow(float3 position)
+	{
+		uint width, height;
+		FarSnowMap.GetDimensions(width, height);
+		const int2 last = int2(width, height) - 1;
+		const float2 texel = clamp((position.xy * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset) * float2(width, height) - 0.5, 0.0, float2(last));
+		const int2 corner = int2(texel);
+		const int2 next = min(corner + 1, last);
+		const float2 f = texel - float2(corner);
+		const float top = lerp(FarSnowMap.Load(int3(corner, 0)), FarSnowMap.Load(int3(next.x, corner.y, 0)), f.x);
+		const float bottom = lerp(FarSnowMap.Load(int3(corner.x, next.y, 0)), FarSnowMap.Load(int3(next, 0)), f.x);
+		const float map = lerp(top, bottom, f.y);
+		return (position.z - SharedData::snowCoverSettings.SnowHeightOffset + (map - 0.5) * SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
+	}
+
+	// distant water frozen by the same seasonal snow line as the lakes, with the same sheet
 	Surface GetFarSurface(float3 position, float2 parallax, float footprint, SamplerState wrapSampler)
 	{
 		Surface surface = (Surface)0;
@@ -499,9 +515,7 @@ namespace IceCover
 			return surface;
 		if (abs(position.z - SharedData::iceCoverSettings.SeaHeight) < SeaHeightTolerance)
 			return surface;
-		const float map = FarSnowMap.SampleLevel(wrapSampler, position.xy * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset, 0);
-		const float snow = (position.z - SharedData::snowCoverSettings.SnowHeightOffset + (map - 0.5) * SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
-		if (snow < FreezeSnowAmount)
+		if (GetSeasonalSnow(position) < FreezeSnowAmount)
 			return surface;
 		surface.position = position.xy;
 		surface.shore = 1.0;
@@ -529,8 +543,11 @@ namespace IceCover
 #	endif
 			return surface;
 		}
-		surface.position = position.xy;
 		const float height = SharedData::iceCoverSettings.LakeHeights[lake >> 2][lake & 3];
+		// each pixel freezes by its own snow line, the same whichever cells are loaded
+		if (GetSeasonalSnow(float3(position.xy, height)) < FreezeSnowAmount)
+			return surface;
+		surface.position = position.xy;
 		surface.shore = GetShoreFade(position.xy, height, wrapSampler) * GetLevelFade(position.z, lake);
 
 		// river ice grows out from the banks over shallow water and breaks off along the shards at its edge
@@ -664,6 +681,8 @@ namespace IceCover
 		if (lake < 0)
 			return 0.0;
 		const float height = SharedData::iceCoverSettings.LakeHeights[lake >> 2][lake & 3];
+		if (GetSeasonalSnow(float3(position.xy, height)) < FreezeSnowAmount)
+			return 0.0;
 		// falling sheets run past the ice, only foam lying on the water at its level goes under it
 		const float cover = GetSolidIce(position, lake) * GetLevelFade(position.z, lake);
 

@@ -462,8 +462,8 @@ void SnowCover::ResetWorldConfig()
 	wsettings = WorldSettings{};
 	MaxSummerMonth = DEFAULT_PEAK_SUMMER_MONTH;
 	MaxWinterMonth = DEFAULT_PEAK_WINTER_MONTH;
-	SummerHeightOffset = DEFAULT_SUMMER_HEIGHT_OFFSET;
-	WinterHeightOffset = DEFAULT_WINTER_HEIGHT_OFFSET;
+	SummerHeightOffset = DEFAULT_SUMMER_SNOW_ALTITUDE;
+	WinterHeightOffset = DEFAULT_WINTER_SNOW_ALTITUDE;
 	snowingSpeed = 1.0f;
 	meltingSpeed = 1.0f;
 	mapMin = DEFAULT_MAP_MIN;
@@ -725,8 +725,8 @@ void SnowCover::ValidateSettings()
 	fireMeltSettings.Strength = Util::ClampFinite(fireMeltSettings.Strength, 1.0f, 0.0f, 1.0f);
 	MaxSummerMonth = std::min(MaxSummerMonth, 11u);
 	MaxWinterMonth = std::min(MaxWinterMonth, 11u);
-	SummerHeightOffset = Util::ClampFinite(SummerHeightOffset, DEFAULT_SUMMER_HEIGHT_OFFSET, -MaxHeightOffset, MaxHeightOffset);
-	WinterHeightOffset = Util::ClampFinite(WinterHeightOffset, DEFAULT_WINTER_HEIGHT_OFFSET, -MaxHeightOffset, MaxHeightOffset);
+	SummerHeightOffset = Util::ClampFinite(SummerHeightOffset, DEFAULT_SUMMER_SNOW_ALTITUDE, -MaxHeightOffset, MaxHeightOffset);
+	WinterHeightOffset = Util::ClampFinite(WinterHeightOffset, DEFAULT_WINTER_SNOW_ALTITUDE, -MaxHeightOffset, MaxHeightOffset);
 	snowingSpeed = Util::ClampFinite(snowingSpeed, 1.0f, 0.01f, 10.0f);
 	meltingSpeed = Util::ClampFinite(meltingSpeed, 1.0f, 0.01f, 10.0f);
 	wsettings.BlendSmoothness = Util::ClampFinite(wsettings.BlendSmoothness, DEFAULT_BLEND_SMOOTHNESS, 1.0f, 10000.0f);
@@ -807,6 +807,8 @@ void SnowCover::RestoreDefaultSettings()
 	settings = {};
 	fireMeltSettings = {};
 	survivalEnabled = true;
+	SummerHeightOffset = DEFAULT_SUMMER_SNOW_ALTITUDE;
+	WinterHeightOffset = DEFAULT_WINTER_SNOW_ALTITUDE;
 	ice.RestoreDefaultSettings();
 	if (!resourcesReady) {
 		active.store(false, std::memory_order_relaxed);
@@ -1180,6 +1182,14 @@ std::optional<float> SnowCover::SummerSnowAt(const RE::NiPoint3& a_position) con
 	const float map = snowMap.Sample(a_position.x * wsettings.mapScale.x + wsettings.mapOffset.x, a_position.y * wsettings.mapScale.y + wsettings.mapOffset.y);
 	const float altitude = SnowCoverMath::SeasonalAltitude(static_cast<float>(MaxSummerMonth), MaxSummerMonth, MaxWinterMonth, SummerHeightOffset, WinterHeightOffset);
 	return std::clamp((a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + altitude) / wsettings.BlendSmoothness, 0.0f, 1.0f);
+}
+
+std::optional<float> SnowCover::SeasonalSnowMaximum(float a_minX, float a_minY, float a_maxX, float a_maxY, float a_z) const
+{
+	if (!loaded || !active.load(std::memory_order_relaxed) || !perFrame.wsettings.EnableSnowCover) {
+		return std::nullopt;
+	}
+	return GetSnowEnvironment(a_minX, a_minY, a_maxX, a_maxY, a_z);
 }
 
 bool SnowCover::IsPeakWinter() const

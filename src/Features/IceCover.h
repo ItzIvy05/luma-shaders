@@ -5,10 +5,6 @@
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/Game.h"
 
-#include <condition_variable>
-#include <deque>
-#include <thread>
-
 // C4324: the 16-byte-aligned PerFrame member requires padding in IceCover.
 #pragma warning(push)
 #pragma warning(disable: 4324)
@@ -30,6 +26,9 @@ private:
 	static constexpr uint32_t LAND_BLOCK_TEXELS = 128;
 	static constexpr uint32_t LAND_VERTEX_SLOT = 104;
 	static constexpr uint32_t MAX_LAND_BLOCKS = 256;
+	// four quads of 17 by 17 heights above a base, the base last (TESObjectLAND::LoadedLandData)
+	static constexpr uint32_t LAND_CELL_HEIGHTS = 4 * 289 + 1;
+	static constexpr uint32_t LAND_KERNELS = 4;
 	static constexpr uint32_t MAX_FOOTINGS = 64;
 	static constexpr uint32_t MAX_PROBES = MAX_FOOTINGS;
 	static constexpr uint32_t PROBE_LATENCY = 3;
@@ -97,6 +96,28 @@ public:
 	};
 	static_assert(sizeof(BakeParams) == 16);
 
+	struct alignas(16) LandParams
+	{
+		uint CellCount = 0;
+		uint Width = 0;
+		uint TriangleCount = 0;
+		uint VertexCount = 0;
+
+		uint VertexStride = 0;
+		float Scale = 1.0f;
+		float BoxHeight = 0.0f;
+		uint pad = 0;
+
+		// the water mesh's world transform, rows of its rotation
+		float4 Rotate[3]{};
+		float4 Translate{};
+		float4 BoxBounds{};
+
+		// x the slot, yz the cell, w the slots of the cells before it in x and in y
+		uint32_t Cells[MAX_LAND_BLOCKS][4]{};
+	};
+	static_assert(sizeof(LandParams) == 112 + 16 * MAX_LAND_BLOCKS);
+
 	struct alignas(16) ProbeParams
 	{
 		uint PointCount = 0;
@@ -159,7 +180,7 @@ private:
 		bool operator==(const WaterBox&) const = default;
 	};
 
-	// a placed water object and the boxes it gave, its triangles trace the water the snow fades under
+	// a placed water object and the flat boxes its multibounds gave, its triangles trace the water the snow fades under
 	struct WaterMesh
 	{
 		RE::NiPointer<RE::BSTriShape> shape;
@@ -167,36 +188,27 @@ private:
 		size_t boxCount = 0;
 	};
 
-	// a placed water object as the land map traced it, its triangles read once when it loads
+	// a placed water object as the land map traced it, with the transform its cells were built with
 	struct LandMesh
 	{
 		RE::NiPointer<RE::BSTriShape> shape;
 		float4 bounds;
-		// world space, three points to a triangle, null where the engine kept no copy of the mesh
-		std::shared_ptr<const std::vector<RE::NiPoint3>> triangles;
+		RE::NiTransform world;
+		// gpu copies of the engine's vertex and index buffers, made the first time it is traced
+		std::unique_ptr<Buffer> vertices;
+		std::unique_ptr<Buffer> indices;
+		uint32_t vertexCount = 0;
+		uint32_t triangleCount = 0;
+		uint32_t vertexStride = 0;
+		// the boxes its multibounds gave, traced where the engine holds no buffers for it
 		std::vector<WaterBox> boxes;
 	};
 
-	// copies of the engine data one cell's block is built from, so the land worker never reads the engine
-	struct LandJob
+	// a cell's heights as the engine stores them, copied when its land loads
+	struct LandUpload
 	{
-		int32_t cellX = 0;
-		int32_t cellY = 0;
-		uint32_t generation = 0;
-		// from one vertex before the cell to its far edge, NoLand where no cell is loaded
-		std::vector<float> heights;
-		std::vector<std::shared_ptr<const std::vector<RE::NiPoint3>>> meshes;
-		std::vector<WaterBox> boxes;
-	};
-
-	struct LandBlock
-	{
-		int32_t cellX = 0;
-		int32_t cellY = 0;
-		uint32_t generation = 0;
-		std::vector<float> water;
-		// height in x and slope in yz
-		std::vector<float4> vertices;
+		uint32_t slot = 0;
+		std::array<float, LAND_CELL_HEIGHTS> heights{};
 	};
 
 	// where an actor was probed and what the ice there showed
@@ -235,7 +247,7 @@ private:
 	void UpdateFrame();
 	void PruneCells(const RE::Calendar& a_calendar);
 	void GatherLakes(RE::TESWaterSystem& a_waterSystem, const RE::NiPoint3& a_eye, bool a_freeze);
-	void AddLake(const WaterBox& a_box, const RE::NiPoint3& a_eye, bool a_river);
+	void AddLake(const WaterBox& a_box, const RE::NiPoint3& a_eye, bool a_river, float a_snow, float a_summer);
 	bool IsOnIce(const Lake& a_lake, float a_x, float a_y, float a_shelfScale) const;
 	void UpdateLand();
 	void ResetLand(RE::TESWorldSpace* a_worldSpace);
@@ -247,11 +259,10 @@ private:
 	void MarkCellsAround(int32_t a_x, int32_t a_y);
 	void MarkCellsUnder(const float4& a_bounds);
 	void QueueCells();
-	LandJob MakeLandJob(uint32_t a_x, uint32_t a_y) const;
-	static LandBlock BuildLandBlock(const LandJob& a_job);
-	bool HasLandJobs() const;
-	void RunLandWorker(std::stop_token a_stop);
+	std::array<uint32_t, 4> MakeLandBuild(uint32_t a_x, uint32_t a_y) const;
 	void UploadLand();
+	bool CopyMesh(LandMesh& a_mesh);
+	void TraceMesh(LandMesh& a_mesh, LandParams& a_params, const std::vector<std::array<uint32_t, 4>>& a_builds);
 	ID3D11ShaderResourceView* GetLandVertexView() const;
 	void GatherActors(const RE::NiPoint3& a_eye);
 	void AddActor(RE::Actor* a_actor, const RE::NiPoint3& a_eye);
@@ -307,19 +318,18 @@ private:
 	std::vector<LandMesh> landMeshes;
 	Util::ExteriorGrid landGrid{};
 	RE::TESWorldSpace* landWorldSpace = nullptr;
-	uint32_t landGeneration = 0;
-	// per map block: the cell it holds, the land data last read there, whether it needs a new build, whether one is on the worker
+	// per map block: the cell it holds, the land data last read there, whether it needs a new build
 	std::vector<std::array<int32_t, 2>> slotCells;
 	std::vector<const void*> landCells;
 	std::vector<uint8_t> dirtyCells;
-	std::vector<uint8_t> queuedCells;
 	bool cellsDirty = false;
-	std::mutex landLock;
-	std::condition_variable_any landWake;
-	std::deque<LandJob> landJobs;
-	std::vector<LandBlock> landBlocks;
-	std::atomic<bool> landReady{ false };
-	std::jthread landWorker;
+	// heights that came in and blocks to build, both on the gpu at the next prepass
+	std::vector<LandUpload> landUploads;
+	std::vector<std::array<uint32_t, 4>> landBuilds;
+	// every loaded cell's heights, one slot to a map block
+	std::unique_ptr<Buffer> landHeights;
+	std::unique_ptr<ConstantBuffer> landParams;
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, LAND_KERNELS> landKernels;
 	std::unique_ptr<ConstantBuffer> breakParams;
 	// compiled on the shader cache's pool, nothing waits on them in a frame
 	Util::AsyncShaderSet shaders;
