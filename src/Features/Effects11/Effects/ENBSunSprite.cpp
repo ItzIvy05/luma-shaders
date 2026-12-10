@@ -27,11 +27,11 @@ void ENBSunSprite::Execute()
 	if (!textureMain.SRV || !textureMain.RTV || !textureHDRTemp2 || !EnsureMaskResources() || !RenderMask())
 		return;
 
-	effectManager.CopyTexture(textureMain.SRV, textureHDRTemp2->rtv.get(), false);
+	effectManager.CopyTexture(REX::W32::AsReal(textureMain.SRV), textureHDRTemp2->rtv.get(), false);
 	SetShaderResourceVariable("TextureMask", textureMask.srv.get());
 	SetShaderResourceVariable("TextureOriginal", textureHDRTemp2->srv.get());
 
-	ExecuteTechniquesOnto(GetSelectedTechnique(), textureHDRTemp2->srv.get(), textureMain.RTV, additiveBlendState.get());
+	ExecuteTechniquesOnto(GetSelectedTechnique(), textureHDRTemp2->srv.get(), REX::W32::AsReal(textureMain.RTV), additiveBlendState.get());
 
 	auto context = globals::d3d::context;
 	context->OMSetBlendState(effectManager.blendState.get(), nullptr, 0xFFFFFFFF);
@@ -108,7 +108,7 @@ bool ENBSunSprite::RenderMask()
 	context->VSSetShader(effectManager.copyVertexShader.get(), nullptr, 0);
 	context->PSSetShader(maskPS, nullptr, 0);
 
-	ID3D11ShaderResourceView* depthSRV = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV;
+	ID3D11ShaderResourceView* depthSRV = REX::W32::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
 	context->PSSetShaderResources(0, 1, &depthSRV);
 	ID3D11Buffer* constantBuffers[] = { maskCB->CB() };
 	context->PSSetConstantBuffers(0, 1, constantBuffers);

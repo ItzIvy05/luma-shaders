@@ -563,8 +563,8 @@ void ProceduralNightSky::Render(RE::BSShaderAccumulator* a_accumulator)
 		return;
 
 	auto smState = globals::game::smState;
-	const auto* accumulatorData = a_accumulator->GetRuntimeData();
-	if (!accumulatorData || accumulatorData->firstPerson || !smState || accumulatorData->activeShadowSceneNode != smState->shadowSceneNode[0])
+	const auto& accumulatorData = a_accumulator->GetRuntimeData();
+	if (a_accumulator->GetRuntimeFlags().firstPerson || !smState || accumulatorData.activeShadowSceneNode != smState->shadowSceneNode[0])
 		return;
 
 	if (lastRenderedFrame == state->frameCount)
@@ -594,7 +594,7 @@ void ProceduralNightSky::DrawAurora()
 		return;
 
 	D3D11_TEXTURE2D_DESC textureDesc{};
-	mainTarget.texture->GetDesc(&textureDesc);
+	REX::W32::AsReal(mainTarget.texture)->GetDesc(&textureDesc);
 
 	Effects11Util::D3D11FullStateBackup backup;
 	backup.Save(context);
@@ -606,7 +606,7 @@ void ProceduralNightSky::DrawAurora()
 	const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, resolution.x, resolution.y, 0.0f, 1.0f };
 	context->RSSetViewports(1, &viewport);
 
-	context->OMSetRenderTargets(1, &mainTarget.RTV, nullptr);
+	context->OMSetRenderTargets(1, REX::W32::AsReal(&mainTarget.RTV), nullptr);
 	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(depthStencilState.get(), 0);
 	context->RSSetState(rasterizerState.get());

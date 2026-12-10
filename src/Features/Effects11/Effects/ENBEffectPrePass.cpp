@@ -26,14 +26,14 @@ void ENBEffectPrePass::Execute()
 	if (!RenderGBufferTexture())
 		return;
 
-	auto [executed, inOutput, inTemp] = ExecuteTechniqueSequence(GetSelectedTechnique(), textureMain.SRV, *textureHDRTemp, *textureHDRTemp2);
+	auto [executed, inOutput, inTemp] = ExecuteTechniqueSequence(GetSelectedTechnique(), REX::W32::AsReal(textureMain.SRV), *textureHDRTemp, *textureHDRTemp2);
 	if (executed && (inOutput || inTemp))
 		EffectManager::GetSingleton().CopyToMain(inOutput ? *textureHDRTemp : *textureHDRTemp2);
 }
 
 void ENBEffectPrePass::UpdateEffectVariables()
 {
-	SetShaderResourceVariable("TextureOriginal", globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].SRV);
+	SetShaderResourceVariable("TextureOriginal", REX::W32::AsReal(globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].SRV));
 	SetShaderResourceVariable("TextureNormal", textureGBuffer.srv.get());
 	SetShaderResourceVariable("TextureMask", textureGBuffer.srv.get());
 
@@ -80,7 +80,7 @@ bool ENBEffectPrePass::RenderGBufferTexture()
 		return false;
 
 	auto& renderTargets = globals::game::renderer->GetRuntimeData().renderTargets;
-	ID3D11ShaderResourceView* srvs[] = { renderTargets[NORMALROUGHNESS].SRV, renderTargets[MASKS].SRV };
+	ID3D11ShaderResourceView* srvs[] = { REX::W32::AsReal(renderTargets[NORMALROUGHNESS].SRV), REX::W32::AsReal(renderTargets[MASKS].SRV) };
 	if (!srvs[0] || !srvs[1])
 		return false;
 

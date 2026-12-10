@@ -22,7 +22,7 @@ void ENBUnderwater::UpdateEffectVariables()
 	const auto waterSystem = RE::TESWaterSystem::GetSingleton();
 	const bool partial = waterSystem && waterSystem->partiallyUnderwater;
 	auto& underwaterMask = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kUNDERWATER_MASK];
-	SetShaderResourceVariable("TextureMask", partial && underwaterMask.SRV ? underwaterMask.SRV : textureFullMask.srv.get());
+	SetShaderResourceVariable("TextureMask", partial && underwaterMask.SRV ? REX::W32::AsReal(underwaterMask.SRV) : textureFullMask.srv.get());
 
 	float4 tintColor{};
 	if (auto imageSpaceManager = globals::game::imageSpaceManager) {

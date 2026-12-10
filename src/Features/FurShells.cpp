@@ -59,13 +59,12 @@ namespace
 	constexpr size_t MaxMissingShells = 65536;
 	constexpr uint32_t MaxOverrideSize = 65536;
 	constexpr float PixelsPerShell = 1.0f;
-	constexpr uint32_t FirstPersonRenderMode = 0x16;
 	constexpr std::string_view EmptyOverlayPath = "textures\\actors\\character\\overlays\\default.dds";
 
 	bool IsFirstPersonPass()
 	{
 		auto* accumulator = *globals::game::currentAccumulator.get();
-		return accumulator && accumulator->GetRuntimeData().renderMode == FirstPersonRenderMode;
+		return accumulator && accumulator->GetRuntimeData().renderMode == RE::BSShaderAccumulator::RENDER_MODE::kFirstPersonView;
 	}
 
 	bool CanDrawShells(RE::BSGeometry* a_geometry)
@@ -699,7 +698,7 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 
 	const auto lookup = FindShell(a_pass);
 	auto* data = lookup.data;
-	auto* shellView = lookup.shell && lookup.shell->rendererTexture ? lookup.shell->rendererTexture->resourceView : nullptr;
+	auto* shellView = lookup.shell && lookup.shell->rendererTexture ? REX::W32::AsReal(lookup.shell->rendererTexture->resourceView) : nullptr;
 	if (!shellView || !data || IsGhostGeometry(geometry))
 		return;
 
@@ -716,7 +715,7 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 	ID3D11ShaderResourceView* normalView = nullptr;
 	if (modelSpaceNormals) {
 		auto* normal = static_cast<RE::BSLightingShaderMaterialBase*>(a_pass->shaderProperty->material)->normalTexture.get();
-		normalView = normal && normal->rendererTexture ? normal->rendererTexture->resourceView : nullptr;
+		normalView = normal && normal->rendererTexture ? REX::W32::AsReal(normal->rendererTexture->resourceView) : nullptr;
 		if (!normalView)
 			return;
 	}
@@ -738,7 +737,7 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 	float shellEncoding = 0.0f;
 	if (shellColor > 0.0f) {
 		auto* diffuse = static_cast<RE::BSLightingShaderMaterialBase*>(a_pass->shaderProperty->material)->diffuseTexture.get();
-		shellEncoding = GetShellEncoding(shellFormat, diffuse && diffuse->rendererTexture ? diffuse->rendererTexture->resourceView : nullptr);
+		shellEncoding = GetShellEncoding(shellFormat, diffuse && diffuse->rendererTexture ? REX::W32::AsReal(diffuse->rendererTexture->resourceView) : nullptr);
 	}
 	PerPass perPass{ values.Length, static_cast<float>(shells), values.Droop, values.RootThreshold, values.TipThreshold, values.RootDarkening, shellColor, 0.0f, singleChannel ? 1.0f : 0.0f, shellEncoding, {} };
 	if (skinInstance && settings.OverlayFur)
@@ -971,7 +970,7 @@ struct FurShells::Hooks
 
 bool FurShells::CopySceneDepth()
 {
-	auto* texture = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].texture;
+	auto* texture = REX::W32::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].texture);
 	if (!texture || depthCopyFailed)
 		return false;
 

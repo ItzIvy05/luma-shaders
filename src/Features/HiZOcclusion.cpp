@@ -781,7 +781,7 @@ ID3D11ShaderResourceView* HiZOcclusion::GetSourceDepthSRV() const
 	auto& terrainBlending = globals::features::terrainBlending;
 	if (terrainBlending.loaded && terrainBlending.settings.Enabled && terrainBlending.prepassSRVBackup)
 		return terrainBlending.prepassSRVBackup;
-	return globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV;
+	return REX::W32::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV);
 }
 
 bool HiZOcclusion::InitHiZResources()
@@ -820,7 +820,7 @@ bool HiZOcclusion::InitHiZResources()
 	}
 
 	D3D11_TEXTURE2D_DESC depthDesc{};
-	depth.texture->GetDesc(&depthDesc);
+	REX::W32::AsReal(depth.texture)->GetDesc(&depthDesc);
 
 	if (!depthDesc.Width || !depthDesc.Height) {
 		logger::error("depth texture has invalid dimensions");
@@ -1597,7 +1597,7 @@ void HiZOcclusion::DispatchComputeShader()
 		}
 
 		D3D11_TEXTURE2D_DESC texDesc{};
-		renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture->GetDesc(&texDesc);
+		REX::W32::AsReal(renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN].texture)->GetDesc(&texDesc);
 
 		params.bufferDim = { (float)texDesc.Width, (float)texDesc.Height };
 
