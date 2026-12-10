@@ -61,7 +61,7 @@ public:
 		// distant water freezes from the seasonal snow line, the sea never does
 		uint FarIce = 0;
 		float SeaHeight = 0.0f;
-		float pad = 0.0f;
+		float IceAltitude = 0.0f;
 
 		// one bit per land map block, set once the block holds the cell the grid has there
 		uint ValidBlocks[MAX_LAND_BLOCKS / 32]{};

@@ -552,7 +552,7 @@ void IceCover::Bake()
 	auto context = globals::d3d::context;
 	ID3D11ShaderResourceView* nullSrv = nullptr;
 	context->PSSetShaderResources(DETAIL_SLOT, 1, &nullSrv);
-	std::array<ID3D11ShaderResourceView*, 3> sources{ textures[0]->rendererTexture->resourceView, textures[1]->rendererTexture->resourceView, textures[2]->rendererTexture->resourceView };
+	std::array<ID3D11ShaderResourceView*, 3> sources{ REX::W32::AsReal(textures[0]->rendererTexture->resourceView), REX::W32::AsReal(textures[1]->rendererTexture->resourceView), REX::W32::AsReal(textures[2]->rendererTexture->resourceView) };
 	context->CSSetShaderResources(0, static_cast<UINT>(sources.size()), sources.data());
 	if (pass.kernel == kFlood) {
 		bakeParams->Update(BakeParams{ pass.step });
@@ -790,11 +790,12 @@ void IceCover::UpdateFrame()
 	auto* waterSystem = RE::TESWaterSystem::GetSingleton();
 	auto* player = globals::game::player;
 	const bool outside = calendar && waterSystem && player && !Util::IsInterior();
-	// the season comes from snow cover: a lake freezes once its seasonal snow line covers it
+	// the season comes from snow cover: a lake freezes once its ice snow line covers it
 	const bool active = (settings.Enabled || settings.Rivers) && outside;
 	peakWinter = globals::features::snowCover.IsPeakWinter();
 	// water past the loaded cells is not in the water system, the shader freezes it from the same snow line (IceCover.hlsli)
 	perFrame.FarIce = active && settings.Enabled && globals::features::snowCover.SeasonalSnowAt(player->GetPosition()).has_value();
+	perFrame.IceAltitude = globals::features::snowCover.IceAltitude();
 	perFrame.SeaHeight = active && waterSystem->worldSpace ? waterSystem->worldSpace->GetDefaultWaterHeight() : -RE::NI_INFINITY;
 	perFrame.Opacity = settings.Opacity;
 	if (active) {
@@ -1339,13 +1340,13 @@ void IceCover::GatherLakes(RE::TESWaterSystem& a_waterSystem, const RE::NiPoint3
 				continue;
 			}
 			const RE::NiPoint3 center((box.bounds.x + box.bounds.z) * 0.5f, (box.bounds.y + box.bounds.w) * 0.5f, box.height);
-			const auto boxSnow = snowCover.SeasonalSnowAt(center);
+			const auto boxSnow = snowCover.IceSnowAt(center);
 			const auto boxSummer = snowCover.SummerSnowAt(center);
 			if (!boxSnow || !boxSummer) {
 				break;
 			}
 			// the shader freezes each pixel by its own snow line, a box the line reaches nowhere stays out
-			const auto boxMaximum = snowCover.SeasonalSnowMaximum(box.bounds.x, box.bounds.y, box.bounds.z, box.bounds.w, box.height);
+			const auto boxMaximum = snowCover.IceSnowMaximum(box.bounds.x, box.bounds.y, box.bounds.z, box.bounds.w, box.height);
 			if (boxMaximum && *boxMaximum < FreezeSnowAmount) {
 				continue;
 			}
@@ -1383,7 +1384,7 @@ const IceCover::Lake* IceCover::FindLake(float a_x, float a_y, float a_z) const
 	}
 	// open past its snow line, as IceCover.hlsli tests each pixel
 	if (found) {
-		const auto snow = globals::features::snowCover.SeasonalSnowAt(RE::NiPoint3(a_x, a_y, found->height));
+		const auto snow = globals::features::snowCover.IceSnowAt(RE::NiPoint3(a_x, a_y, found->height));
 		if (!snow || *snow < FreezeSnowAmount) {
 			return nullptr;
 		}

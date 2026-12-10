@@ -491,7 +491,7 @@ namespace IceCover
 	static const float FreezeSnowAmount = 0.5;
 	static const float SeaHeightTolerance = 1.0;
 
-	// seasonal snow at a point, filtered as SnowCover::SeasonalSnowAt reads the map so the cpu and the shader freeze the same water
+	// ice snow line at a point, filtered as SnowCover::IceSnowAt reads the map so the cpu and the shader freeze the same water
 	float GetSeasonalSnow(float3 position)
 	{
 		uint width, height;
@@ -504,7 +504,7 @@ namespace IceCover
 		const float top = lerp(FarSnowMap.Load(int3(corner, 0)), FarSnowMap.Load(int3(next.x, corner.y, 0)), f.x);
 		const float bottom = lerp(FarSnowMap.Load(int3(corner.x, next.y, 0)), FarSnowMap.Load(int3(next, 0)), f.x);
 		const float map = lerp(top, bottom, f.y);
-		return (position.z - SharedData::snowCoverSettings.SnowHeightOffset + (map - 0.5) * SharedData::snowCoverSettings.mapZscale + SharedData::snowCoverSettings.SeasonalAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
+		return (position.z - SharedData::snowCoverSettings.SnowHeightOffset + (map - 0.5) * SharedData::snowCoverSettings.mapZscale + SharedData::iceCoverSettings.IceAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
 	}
 
 	// distant water frozen by the same seasonal snow line as the lakes, with the same sheet
