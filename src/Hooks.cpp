@@ -348,7 +348,7 @@ namespace WaterBlendHistory
 			const float clearColor[4] = { 0.f, 0.f, 0.f, 0.f };
 			const auto target = renderTargets[1];
 			globals::d3d::context->ClearRenderTargetView(
-				globals::game::renderer->GetRuntimeData().renderTargets[target].RTV,
+				REX::W32::AsReal(globals::game::renderer->GetRuntimeData().renderTargets[target].RTV),
 				clearColor);
 
 			func(imageSpaceShader, shape, param);
@@ -1054,7 +1054,7 @@ namespace Hooks
 		{
 			auto& hiz = globals::features::hiZOcclusion;
 			if (hiz.loaded && hiz.settings.enableHiZCulling) {
-				const uint32_t renderMode = accum->GetRuntimeData().renderMode;
+				const uint32_t renderMode = static_cast<uint32_t>(accum->GetRuntimeData().renderMode);
 				const uint8_t pass = renderMode < 30 ? HiZOcclusion::GetPassKind(renderMode) : 0;
 				const bool collectStats = hiz.IsCollectingStats();
 				if (!collectStats && (pass == 0 || !hiz.CullsRenderMode(renderMode))) {
