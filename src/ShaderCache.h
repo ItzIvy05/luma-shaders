@@ -767,7 +767,6 @@ namespace SIE
 			DoAlphaTest = 1 << 20,
 			Snow = 1 << 21,
 			CharacterLight = 1 << 22,
-			TreeInstancing = 1 << 22,
 			AdditionalAlphaMask = 1 << 23,
 			// bits 24 to 29 hold the technique
 			NoSnowCover = 1 << 30
@@ -887,7 +886,6 @@ namespace SIE
 			Skinned = 1 << 2,
 			Normals = 1 << 3,
 			BinormalTangent = 1 << 4,
-			TreeInstancing = 1 << 5,
 			AlphaTest = 1 << 7,
 			LodLandscape = 1 << 8,
 			RenderNormal = 1 << 9,

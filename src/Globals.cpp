@@ -47,7 +47,6 @@
 #include "Features/TerrainHelper.h"
 #include "Features/TerrainShadows.h"
 #include "Features/TerrainVariation.h"
-#include "Features/TreeInstancing.h"
 #include "Features/TreeWind.h"
 #include "Features/UnifiedWater.h"
 #include "Features/Upscaling.h"
@@ -105,7 +104,6 @@ namespace globals
 		TerrainBlending terrainBlending{};
 		TerrainHelper terrainHelper{};
 		TerrainShadows terrainShadows{};
-		TreeInstancing treeInstancing{};
 		TreeWind treeWind{};
 		UnifiedWater unifiedWater{};
 		VolumetricLighting volumetricLighting{};

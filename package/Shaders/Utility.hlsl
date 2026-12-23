@@ -5,10 +5,6 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
-#if defined(TREE_INSTANCING) && defined(VSHADER)
-#	include "TreeInstancing/TreeInstancing.hlsli"
-#endif
-
 #if defined(RENDER_SHADOWMASK) || defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
 #	define RENDER_SHADOWMASK_ANY
 #endif
@@ -114,29 +110,18 @@ float2 SmoothSaturate(float2 value)
 	return value * value * (3 - 2 * value);
 }
 
-#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD_LANDSCAPE) && !defined(SKINNED) && !defined(TREE_INSTANCING)
+#	if defined(TREE_WIND) && defined(VC) && !defined(TREE_ANIM) && !defined(LOD_LANDSCAPE) && !defined(SKINNED)
 #		define TREE_WIND_VS
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
 #	if defined(TREE_WIND_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
-#	elif defined(TREE_INSTANCING)
-VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 #	else
 VS_OUTPUT main(VS_INPUT input)
 #	endif
 {
 	VS_OUTPUT vsout;
-
-#	if defined(TREE_INSTANCING)
-	const TreeInstancing::UtilityInstance treeInstance = TreeInstancing::LoadUtility(instanceID);
-	const float4x4 geometryWorld = World;
-	const float4 geometryTreeParams = treeInstance.TreeParams;
-#	else
-	const float4x4 geometryWorld = World;
-	const float4 geometryTreeParams = TreeParams;
-#	endif
 
 #	if (defined(RENDER_DEPTH) && defined(RENDER_SHADOWMASK_ANY)) || SHADOWFILTER == 2
 	vsout.PositionCS.xy = input.PositionMS.xy;
@@ -160,8 +145,8 @@ VS_OUTPUT main(VS_INPUT input)
 #		endif
 
 #		if defined(VC) && defined(NORMALS) && defined(TREE_ANIM)
-	float2 treeTmp1 = SmoothSaturate(abs(2 * frac(float2(0.1, 0.25) * (geometryTreeParams.w * geometryTreeParams.y * geometryTreeParams.x) + dot(input.PositionMS.xyz, 1.0.xxx) + 0.5) - 1));
-	float normalMult = (treeTmp1.x + 0.1 * treeTmp1.y) * (input.Color.w * geometryTreeParams.z);
+	float2 treeTmp1 = SmoothSaturate(abs(2 * frac(float2(0.1, 0.25) * (TreeParams.w * TreeParams.y * TreeParams.x) + dot(input.PositionMS.xyz, 1.0.xxx) + 0.5) - 1));
+	float normalMult = (treeTmp1.x + 0.1 * treeTmp1.y) * (input.Color.w * TreeParams.z);
 	positionMS.xyz += normalMS.xyz * normalMult;
 #		endif
 
@@ -174,7 +159,7 @@ VS_OUTPUT main(VS_INPUT input)
 #		endif
 
 #		if defined(LOD_LANDSCAPE)
-	positionMS = LodLandscape::AdjustLodLandscapeVertexPositionMS(positionMS, geometryWorld, HighDetailRange);
+	positionMS = LodLandscape::AdjustLodLandscapeVertexPositionMS(positionMS, World, HighDetailRange);
 #		endif
 
 #		if defined(SKINNED)
@@ -185,11 +170,7 @@ VS_OUTPUT main(VS_INPUT input)
 
 	positionCS = mul(FrameBuffer::CameraViewProj, positionWS);
 #		else
-#			if defined(TREE_INSTANCING)
-	precise float4x4 modelViewProj = treeInstance.Clip;
-#			else
-	precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, geometryWorld);
-#			endif
+	precise float4x4 modelViewProj = mul(FrameBuffer::CameraViewProj, World);
 	positionCS = mul(modelViewProj, positionMS);
 #		endif
 
@@ -219,7 +200,7 @@ VS_OUTPUT main(VS_INPUT input)
 	normalMS = normalize(mul(normalMS, transpose(boneRSMatrix)));
 	normalVS = mul(FrameBuffer::CameraView, float4(normalMS, 0)).xyz;
 #			else
-	normalVS = mul(mul(FrameBuffer::CameraView, geometryWorld), float4(normalMS, 0)).xyz;
+	normalVS = mul(mul(FrameBuffer::CameraView, World), float4(normalMS, 0)).xyz;
 #			endif
 #			if defined(RENDER_NORMAL_CLAMP)
 	normalVS = max(min(normalVS, 0.1), -0.1);

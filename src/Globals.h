@@ -32,7 +32,6 @@ struct SubsurfaceScattering;
 struct TerrainBlending;
 struct TerrainHelper;
 struct TerrainShadows;
-struct TreeInstancing;
 struct TreeWind;
 struct UnifiedWater;
 struct VolumetricLighting;
@@ -139,7 +138,6 @@ namespace globals
 		extern TerrainBlending terrainBlending;
 		extern TerrainHelper terrainHelper;
 		extern TerrainShadows terrainShadows;
-		extern TreeInstancing treeInstancing;
 		extern TreeWind treeWind;
 		extern UnifiedWater unifiedWater;
 		extern VolumetricLighting volumetricLighting;

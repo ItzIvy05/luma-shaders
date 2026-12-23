@@ -188,9 +188,7 @@ namespace SIE
 		{
 			static REL::Relocation<void(uint32_t, D3D_SHADER_MACRO*)> VanillaGetLightingShaderDefines(RELOCATION_ID(101631, 108698));
 			const bool noSnowCover = (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover)) != 0;
-			constexpr uint32_t treeInstancingBit = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::TreeInstancing);
-			const bool treeInstancing = (descriptor & treeInstancingBit) != 0 && ShaderCache::GetLightingTechnique(descriptor) == ShaderCache::LightingShaderTechniques::TreeAnim;
-			VanillaGetLightingShaderDefines(descriptor & ~(static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover) | (treeInstancing ? treeInstancingBit : 0u)), defines.data());
+			VanillaGetLightingShaderDefines(descriptor & ~static_cast<uint32_t>(ShaderCache::LightingShaderFlags::NoSnowCover), defines.data());
 
 			size_t lastIndex = std::ranges::find_if(defines, [](const D3D_SHADER_MACRO& macro) { return macro.Name == nullptr; }) - defines.begin();
 
@@ -208,9 +206,6 @@ namespace SIE
 				if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::FurShellsDepth)) != 0) {
 					defines[lastIndex++] = { "FUR_SHELLS_DEPTH", nullptr };
 				}
-			}
-			if (treeInstancing) {
-				defines[lastIndex++] = { "TREE_INSTANCING", nullptr };
 			}
 
 			for (auto* feature : Feature::GetFeatureList()) {
@@ -736,9 +731,6 @@ namespace SIE
 			}
 			if (descriptor & static_cast<uint32_t>(TreeAnim)) {
 				defines[lastIndex++] = { "TREE_ANIM", nullptr };
-			}
-			if (descriptor & static_cast<uint32_t>(TreeInstancing)) {
-				defines[lastIndex++] = { "TREE_INSTANCING", nullptr };
 			}
 			if (descriptor & static_cast<uint32_t>(LodObject)) {
 				defines[lastIndex++] = { "LOD_OBJECT", nullptr };
