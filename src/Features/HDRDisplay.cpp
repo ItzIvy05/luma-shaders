@@ -246,6 +246,22 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	// While a menu pauses the game, post-processing renders once into kMENUBG and this copies it to kFRAMEBUFFER
+	// every frame. ApplyHDR composites over hdrTexture, so the copy has to land there.
+	struct HDR_MenuBackground_Draw
+	{
+		static void thunk()
+		{
+			auto& hdr = globals::features::hdrDisplay;
+			hdr.RedirectFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+			func();
+			hdr.RestoreFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	// Bink movies draw into kFRAMEBUFFER outside both redirects, so ApplyHDR would overwrite them.
 	// Route the draw into the UI buffer like the interface; the Present path undoes it.
 	struct HDR_Movie_Draw
@@ -266,9 +282,48 @@ namespace
 	};
 }
 
+namespace
+{
+	const char* GetSwapChainFormatName(DXGI_FORMAT a_format)
+	{
+		switch (a_format) {
+		case DXGI_FORMAT_R10G10B10A2_UNORM:
+			return "R10G10B10A2_UNORM (HDR10)";
+		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+			return "R16G16B16A16_FLOAT (scRGB)";
+		case DXGI_FORMAT_R8G8B8A8_UNORM:
+			return "R8G8B8A8_UNORM (SDR 8-bit)";
+		case DXGI_FORMAT_B8G8R8A8_UNORM:
+			return "B8G8R8A8_UNORM (SDR 8-bit)";
+		default:
+			return "other";
+		}
+	}
+
+	DXGI_FORMAT GetPresentSwapChainFormat()
+	{
+		auto& upscaling = globals::features::upscaling;
+		if (upscaling.d3d12SwapChainActive)
+			return upscaling.dx12SwapChain.swapChainDesc.Format;
+		DXGI_SWAP_CHAIN_DESC desc{};
+		if (globals::d3d::swapChain && SUCCEEDED(globals::d3d::swapChain->GetDesc(&desc)))
+			return desc.BufferDesc.Format;
+		return DXGI_FORMAT_UNKNOWN;
+	}
+}
+
 bool HDRDisplay::isHDRMonitor = false;
 bool HDRDisplay::isHDRCapableMonitor = false;
 bool HDRDisplay::wasExclusiveFullscreen = false;
+
+void HDRDisplay::HoldHDROffWithoutHDRSwapChain()
+{
+	if (swapChainSupportsHDR || !settings.enableHDR)
+		return;
+	settings.enableHDR = false;
+	hdrHeldOffBySwapChain = true;
+	logger::warn("[HDR] HDR held off: the swap chain is {}, which cannot carry an HDR signal. Another mod may be creating the swap chain.", GetSwapChainFormatName(presentFormat));
+}
 
 bool HDRDisplay::DetectHDR()
 {
@@ -335,14 +390,12 @@ void HDRDisplay::DrawSettings()
 
 	// Disable the checkbox only when no HDR monitor is detected AND HDR is not already on
 	// (allow disabling HDR even on SDR if it was enabled from saved settings).
-	if (!isHDRMonitor && !currentEnableHDR) {
-		ImGui::BeginDisabled();
-	}
-
-	if (ImGui::Checkbox(T(TKEY("enable_hdr"), "Enable HDR"), &currentEnableHDR)) {
-		{
+	{
+		auto _ = Util::DisableGuard(!swapChainSupportsHDR || (!isHDRMonitor && !currentEnableHDR));
+		if (ImGui::Checkbox(T(TKEY("enable_hdr"), "Enable HDR"), &currentEnableHDR)) {
 			std::lock_guard<std::mutex> lock(settingsMutex);
 			settings.enableHDR = currentEnableHDR;
+			HoldHDROffWithoutHDRSwapChain();
 			if (settings.enableHDR && !oldEnableHDR) {
 				logger::info("HDR: enableHDR changed to: true");
 				UpdateHDRData();
@@ -355,12 +408,10 @@ void HDRDisplay::DrawSettings()
 		}
 	}
 
-	if (!isHDRMonitor && !oldEnableHDR) {
-		ImGui::EndDisabled();
-	}
-
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		if (isHDRMonitor) {
+		if (!swapChainSupportsHDR) {
+			ImGui::TextUnformatted(T(TKEY("enable_hdr_tooltip_sdr_swap_chain"), "The game's swap chain is 8-bit SDR, so HDR output is unavailable this session."));
+		} else if (isHDRMonitor) {
 			ImGui::TextUnformatted(T(TKEY("enable_hdr_tooltip"), "Enable HDR output. Matches vanilla visuals with extended dynamic range."));
 		} else if (isHDRCapableMonitor) {
 			ImGui::TextUnformatted(T(TKEY("enable_hdr_tooltip_windows_off"), "Monitor supports HDR but Windows HDR is off. Enable HDR in Windows Display Settings, then restart the game."));
@@ -369,8 +420,14 @@ void HDRDisplay::DrawSettings()
 		}
 	}
 
+	if (!swapChainSupportsHDR) {
+		ImGui::Spacing();
+		Util::Text::WrappedWarning(T(TKEY("sdr_swap_chain_warning"), "HDR is unavailable: the game's swap chain is 8-bit SDR, so HDR output would look grey and washed out."));
+		Util::Text::WrappedWarning(T(TKEY("sdr_swap_chain_warning_detail"), "Another mod (an ENB or ReShade d3d11.dll, a display tweak) may be creating the swap chain. Your Enable HDR choice is kept and returns once the swap chain supports HDR."));
+	}
+
 	// Advanced override button — shown when HDR is neither active nor auto-detected
-	if (!isHDRMonitor && !oldEnableHDR) {
+	if (!isHDRMonitor && !oldEnableHDR && swapChainSupportsHDR) {
 		ImGui::SameLine();
 		if (Util::Button(T(TKEY("advanced"), "Advanced"))) {
 			bool dontShowWarning;
@@ -388,6 +445,7 @@ void HDRDisplay::DrawSettings()
 					std::lock_guard<std::mutex> lock(settingsMutex);
 					settings.enableHDR = true;
 					logger::info("HDR: enableHDR changed to: true (advanced override, warning suppressed)");
+					HoldHDROffWithoutHDRSwapChain();
 					UpdateHDRData();
 					UpdateSwapChainColorSpace();
 				}
@@ -439,6 +497,7 @@ void HDRDisplay::DrawSettings()
 				std::lock_guard<std::mutex> lock(settingsMutex);
 				settings.enableHDR = true;
 				logger::info("HDR: enableHDR changed to: true (forced override)");
+				HoldHDROffWithoutHDRSwapChain();
 				UpdateHDRData();
 				UpdateSwapChainColorSpace();
 			}
@@ -577,6 +636,8 @@ void HDRDisplay::SaveSettings(json& o_json)
 {
 	std::lock_guard<std::mutex> lock(settingsMutex);
 	o_json = settings;
+	if (hdrHeldOffBySwapChain)
+		o_json["enableHDR"] = true;
 }
 
 void HDRDisplay::LoadSettings(json& o_json)
@@ -590,6 +651,8 @@ void HDRDisplay::LoadSettings(json& o_json)
 	settings.hdrPaperWhite = std::clamp(settings.hdrPaperWhite, 80u, settings.hdrPeakNits - 1);
 	if (!std::isfinite(settings.hdrUIBrightness))
 		settings.hdrUIBrightness = 1.0f;
+	hdrHeldOffBySwapChain = false;
+	HoldHDROffWithoutHDRSwapChain();
 
 	// Defer auto-detection to SetupResources where the swap chain is available.
 	// DetectHDR() needs globals::d3d::swapChain which isn't valid during early plugin init.
@@ -615,6 +678,8 @@ void HDRDisplay::RestoreDefaultSettings()
 	settings.hdrPeakNits = 1000;
 	settings.hdrUIBrightness = 1.0f;
 	settings.dontShowHDRWarning = false;
+	hdrHeldOffBySwapChain = false;
+	HoldHDROffWithoutHDRSwapChain();
 }
 
 void HDRDisplay::PreCreateRenderTargets()
@@ -639,6 +704,7 @@ void HDRDisplay::PostPostLoad()
 		stl::write_thunk_call<HDR_Main_PostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7));
 	}
 
+	stl::detour_thunk<HDR_MenuBackground_Draw>(REL::RelocationID(100412, 107130));
 	stl::detour_thunk<HDR_Movie_Draw>(REL::RelocationID(87907, 90279));
 }
 
@@ -650,12 +716,19 @@ void HDRDisplay::SetupResources()
 
 	DetectHDR();
 
-	if (pendingAutoDetect) {
-		pendingAutoDetect = false;
+	presentFormat = GetPresentSwapChainFormat();
+	swapChainSupportsHDR = presentFormat == DXGI_FORMAT_UNKNOWN || presentFormat == DXGI_FORMAT_R10G10B10A2_UNORM || presentFormat == DXGI_FORMAT_R16G16B16A16_FLOAT;
+	logger::info("[HDR] Presenting swap chain format: {}", GetSwapChainFormatName(presentFormat));
+
+	{
 		std::lock_guard<std::mutex> lock(settingsMutex);
-		settings.enableHDR = isHDRMonitor;
-		settings.hdrAutoDetected = true;
-		logger::info("[HDR] Auto-configured HDR based on display: {}", isHDRMonitor ? "enabled" : "disabled");
+		if (pendingAutoDetect) {
+			pendingAutoDetect = false;
+			settings.enableHDR = isHDRMonitor;
+			settings.hdrAutoDetected = true;
+			logger::info("[HDR] Auto-configured HDR based on display: {}", isHDRMonitor ? "enabled" : "disabled");
+		}
+		HoldHDROffWithoutHDRSwapChain();
 	}
 
 	cachedDisplayMaxLuminance = GetDisplayMaxLuminance();
@@ -680,12 +753,7 @@ void HDRDisplay::SetupResources()
 	DXGI_SWAP_CHAIN_DESC scDesc;
 	if (SUCCEEDED(globals::d3d::swapChain->GetDesc(&scDesc))) {
 		swapChainFormat = scDesc.BufferDesc.Format;
-		logger::info("[HDR] Swap chain format: {} ({})", (int)swapChainFormat,
-			swapChainFormat == DXGI_FORMAT_R10G10B10A2_UNORM  ? "R10G10B10A2_UNORM (HDR10)" :
-			swapChainFormat == DXGI_FORMAT_R16G16B16A16_FLOAT ? "R16G16B16A16_FLOAT (scRGB)" :
-			swapChainFormat == DXGI_FORMAT_R8G8B8A8_UNORM     ? "R8G8B8A8_UNORM (SDR 8-bit)" :
-			swapChainFormat == DXGI_FORMAT_B8G8R8A8_UNORM     ? "B8G8R8A8_UNORM (SDR 8-bit)" :
-																"other");
+		logger::info("[HDR] Swap chain format: {} ({})", (int)swapChainFormat, GetSwapChainFormatName(swapChainFormat));
 	}
 
 	texDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -1455,6 +1523,7 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 	auto device = globals::d3d::device;
 
 	static const RE::RENDER_TARGETS::RENDER_TARGET ldrTargets[] = {
+		RE::RENDER_TARGETS::kMENUBG,
 		RE::RENDER_TARGETS::kLDR_DOWNSAMPLE0,
 		RE::RENDER_TARGETS::kLDR_BLURSWAP,
 		RE::RENDER_TARGETS::kBLURFULL_BUFFER,
@@ -1697,9 +1766,10 @@ HDRDisplay::HDRDataCB HDRDisplay::BuildHDRData() const
 
 	// Linear Lighting keeps the pipeline linear throughout.
 	// Without it, ISHDR gamma-encodes its output even in HDR mode.
-	bool isSceneLinear = globals::features::linearLighting.IsLinearLightingActive() && !isMainOrLoadingMenu && !globals::state->IsFlatWorldMapOpen();
+	const auto& effects11 = globals::features::effects11;
+	const bool applyAutoHDR = effects11.ReplacedTonemapperThisFrame() || (effects11.TonemappedLastImage() && !isMainOrLoadingMenu);
+	bool isSceneLinear = globals::features::linearLighting.IsLinearLightingActive() && !applyAutoHDR && !isMainOrLoadingMenu && !globals::state->IsFlatWorldMapOpen();
 
-	const bool applyAutoHDR = globals::features::effects11.ReplacedTonemapperThisFrame();
 	float effectivePeakNits = static_cast<float>(applyAutoHDR ? std::min(settings.hdrPeakNits, kAutoHDRMaxNits) : settings.hdrPeakNits);
 
 	HDRDataCB data{};
