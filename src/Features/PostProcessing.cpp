@@ -7,6 +7,7 @@
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "imgui_stdlib.h"
 
+#include "Features/Effects11.h"
 #include "Menu.h"
 #include "Menu/Fonts.h"
 #include "Menu/MenuIcons.h"
@@ -15,6 +16,7 @@
 #include "Profiler.h"
 #include "State.h"
 #include "Util.h"
+#include "VanillaBinding.h"
 
 #include "PostProcessing/RasterPass.h"
 
@@ -54,11 +56,18 @@ namespace
 	bool skipVanillaBloom = false;
 	std::optional<bool> savedVanillaLensFlare;
 
+	bool IsCameraUnderwater()
+	{
+		const auto* water = RE::TESWaterSystem::GetSingleton();
+		return water && (water->playerUnderwater || water->partiallyUnderwater);
+	}
+
 	struct VanillaDoF_IsActive
 	{
 		static bool thunk(RE::ImageSpaceEffectDepthOfField* effect)
 		{
-			return (!skipVanillaDoF || globals::state->permutationData.RenderToUI) && func(effect);
+			// The vanilla pass also draws the underwater fog
+			return (!skipVanillaDoF || globals::state->permutationData.RenderToUI || IsCameraUnderwater()) && func(effect);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -382,6 +391,16 @@ void PostProcessing::ProcessSettings(json& o_json)
 	}
 }
 
+void PostProcessing::CollectPresetFiles(const json& a_settings, std::map<std::string, std::filesystem::path>& a_files) const
+{
+	for (const auto& pipe : pipeline) {
+		if (!pipe)
+			continue;
+		if (auto section = a_settings.find(pipe->GetType()); section != a_settings.end() && section->contains("settings"))
+			pipe->CollectPresetFiles((*section)["settings"], a_files);
+	}
+}
+
 void PostProcessing::SaveSettings(json& o_json)
 {
 	if (!pendingSettings.empty()) {
@@ -497,6 +516,10 @@ void PostProcessing::SetupResources()
 		copyPS.attach(rawPtr);
 	if (!fullscreenVS || !copyPS)
 		stl::report_and_fail("Post Processing requires its input/output shaders."sv);
+
+	// The engine can recreate its render targets, so carry settings over to the rebuilt pipeline
+	if (pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)])
+		SaveSettings(pendingSettings);
 
 	BuildPipeline();
 
@@ -662,6 +685,11 @@ void PostProcessing::ReleaseIdleColorTargets()
 
 bool PostProcessing::BeginLinearProcessing(PostProcessFeature::TextureInfo& texture)
 {
+	// Both pipeline paths start here. Pipeline shaders decode PreExposure from b5, and an unbound slot
+	// reads 0 and freezes auto exposure. PS b4 is left alone: Composite binds its own buffer there.
+	// Bound before the RasterPass below so its restore of PS b0-b5 keeps SharedData on b5.
+	VanillaBinding::BindSharedConstantBuffers(VanillaBinding::SharedBuffers::DataOnly);
+
 	auto& ll = globals::features::linearLighting;
 	if (ll.IsLinearLightingActive())
 		return true;
@@ -756,7 +784,7 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 		return std::nullopt;
 	auto& ll = globals::features::linearLighting;
 	const bool linear = ll.IsLinearLightingActive();
-	if (bypass && !linear)
+	if (bypass && (!linear || globals::features::effects11.IsActive()))
 		return std::nullopt;
 
 	auto renderer = globals::game::renderer;
@@ -892,7 +920,8 @@ std::optional<RE::RENDER_TARGET> PostProcessing::PreProcess(RE::RENDER_TARGET a_
 
 bool PostProcessing::WantsTonemapOwnership() const
 {
-	if (globals::features::linearLighting.IsLinearLightingActive())
+	// Bypassed under Effects 11, whose preset tonemaps even with Linear Lighting on.
+	if (!bypass && globals::features::linearLighting.IsLinearLightingActive())
 		return !globals::state->IsMainLoadingOrFlatMapOpen();
 	return !bypass;
 }
