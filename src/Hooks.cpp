@@ -245,6 +245,9 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 	state->lastModifiedVertexDescriptor = state->modifiedVertexDescriptor;
 	state->lastModifiedPixelDescriptor = state->modifiedPixelDescriptor;
 
+	if (type == RE::BSShader::Type::Grass)
+		VanillaBinding::BindGrassResources();
+
 	state->BeginLightingVariant(shader);
 
 	return shaderFound;
@@ -1280,6 +1283,8 @@ namespace Hooks
 						}
 						return 0;
 					}
+					if (pass == HiZOcclusion::kCameraPass && hiz.IsTightBoxHidden(geo))
+						return 0;
 				}
 			}
 
