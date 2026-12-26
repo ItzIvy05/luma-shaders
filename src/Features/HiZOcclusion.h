@@ -111,21 +111,22 @@ struct HiZOcclusion : OverlayFeature
 	bool cullingHookInstalled = false;   // set by Hooks; the registration hook is skipped on VR
 
 	// Per-frame tracking to verify build/draw order and availability
-	uint32_t lastBuiltFrame = 0;           // frame index when the pyramid was last built
-	bool builtThisFrame = false;           // true if EarlyPrepass() successfully built the pyramid this frame
-	bool preserveResourcesForUI = true;    // prevent Reset() from destroying resources needed for debug viewer
-	uint32_t resourceCreationFrame = 0;    // frame when resources were last created
-	bool vectorsReserved = false;          // true after initial vector capacity reservation
-	bool skipValidationThisFrame = false;  // skip resource validation to prevent crashes during compilation
-	bool overlayUpdatedThisFrame = false;  // tracks whether bounds overlay was refreshed this frame
+	std::atomic<uint32_t> lastBuiltFrame{ 0 };  // frame index when the pyramid was last built
+	bool builtThisFrame = false;                // true if EarlyPrepass() successfully built the pyramid this frame
+	bool preserveResourcesForUI = true;         // prevent Reset() from destroying resources needed for debug viewer
+	uint32_t resourceCreationFrame = 0;         // frame when resources were last created
+	bool vectorsReserved = false;               // true after initial vector capacity reservation
+	bool skipValidationThisFrame = false;       // skip resource validation to prevent crashes during compilation
+	bool overlayUpdatedThisFrame = false;       // tracks whether bounds overlay was refreshed this frame
 	bool unexpectedDepthFormatLogged = false;
 	bool debugShaderCompileAttempted = false;
 
 	struct Settings
 	{
 		bool enableHiZCulling = true;
-		bool sunShadowCulling = false;  // shadow mask and sun cascade passes
+		bool sunShadowCulling = false;  // sun cascade passes
 		bool staggeredSunShadows = true;
+		bool tightBounds = true;
 
 		// debug section, not saved
 		bool enableHiZViewer = false;
@@ -225,7 +226,7 @@ struct HiZOcclusion : OverlayFeature
 	};
 
 	static uint8_t GetPassKind(uint32_t renderMode);
-	static bool IsAdvancedRenderMode(uint32_t renderMode);
+	static bool IsMainViewRenderMode(uint32_t renderMode);
 	static const char* GetRenderModeName(uint32_t renderMode);
 	static bool IsMainViewRegistration(uint32_t renderMode, const RE::BSGraphics::BSShaderAccumulator* accum);
 	void CaptureSunShadowDirection(const RE::NiCamera* camera);
@@ -241,6 +242,18 @@ struct HiZOcclusion : OverlayFeature
 	bool IsShadowCasterOccluded(RE::BSGeometry* geometry) const;
 	bool IsStillHidden(RE::BSGeometry* geometry, uint8_t pass);
 	bool RecheckHidden(RE::BSGeometry* geometry, uint8_t pass);
+	enum class BoxVisibility : uint8_t
+	{
+		kVisible,
+		kHidden,
+		kOutside
+	};
+	/** @brief Gets the main view that TestDistantBox tests against; false when there is no current depth to test with. */
+	bool GetDistantView(RE::NiPoint3& a_eye, RE::NiPoint3& a_forward);
+	/** @brief Tests the on-screen part of a world-space box, given as its center and three half axes, against the main view. Actors do not count as occluders. */
+	BoxVisibility TestDistantBox(const RE::NiPoint3& a_center, const std::array<RE::NiPoint3, 3>& a_halfAxes);
+	/** @brief Whether a static mesh's own oriented box is hidden; finds large or long meshes that the bounding sphere test keeps. */
+	bool IsTightBoxHidden(RE::BSGeometry* a_geometry);
 	static void MarkShadowReceiver(const RE::BSGraphics::BSShaderAccumulator* accum, RE::BSGeometry* geometry);
 
 	bool IsPlayerAttachedGeometry(RE::BSGeometry* geometry, RE::TESObjectREFR* refr) const;
@@ -287,6 +300,7 @@ struct HiZOcclusion : OverlayFeature
 
 		// Early culling at scene traversal (prevents all downstream CPU work)
 		std::atomic<uint32_t> earlyCulledCount = 0;  // geometry culled at AppendVirtual before batching
+		std::atomic<uint32_t> tightBoxCulled = 0;
 		std::atomic<uint32_t> recheckRevived = 0;
 		std::atomic<uint32_t> recheckNoCoverage = 0;
 		std::atomic<uint32_t> recheckViewChanged = 0;
@@ -324,6 +338,7 @@ struct HiZOcclusion : OverlayFeature
 			culledNoEarlyOut = 0;
 
 			earlyCulledCount.store(0, std::memory_order_relaxed);
+			tightBoxCulled.store(0, std::memory_order_relaxed);
 			recheckRevived.store(0, std::memory_order_relaxed);
 			recheckNoCoverage.store(0, std::memory_order_relaxed);
 			recheckViewChanged.store(0, std::memory_order_relaxed);
@@ -475,6 +490,8 @@ struct HiZOcclusion : OverlayFeature
 		uint32_t renderW = 0;
 		uint32_t renderH = 0;
 		uint32_t tileSize = 0;
+		uint32_t frame = 0;
+		std::vector<DirectX::XMFLOAT4> actors;
 		bool pending = false;
 	};
 
@@ -482,6 +499,10 @@ struct HiZOcclusion : OverlayFeature
 	static constexpr uint32_t kCoverageSamples = 2;      // lattice points per cell side
 	static constexpr uint32_t kTileSlots = 3;
 	static constexpr float kTileSky = 1e29f;
+	static constexpr float kMinDistantOccluder = 160.0f;  // nearer tiles may hold the first-person model
+	static constexpr float kActorMargin = 32.0f;
+	static constexpr float kMaxTileStretch = 1.5f;  // a wider tile spans a gap the camera opened since the readback
+	static constexpr uint32_t kMaxTileAge = 8;
 
 	winrt::com_ptr<ID3D11Texture2D> tileDepthTexture;
 	winrt::com_ptr<ID3D11UnorderedAccessView> tileDepthUAV;
@@ -502,20 +523,61 @@ struct HiZOcclusion : OverlayFeature
 	uint32_t latestRenderW = 0;
 	uint32_t latestRenderH = 0;
 	uint32_t latestTileSize = 16;
+	uint32_t latestTileFrame = 0;
+	std::vector<DirectX::XMFLOAT4> latestActors;
 
 	std::shared_mutex coverageLock;
 	std::atomic<uint32_t> coverageFrame{ UINT32_MAX };
 	std::vector<std::vector<float>> coverageMips;
+	std::vector<std::vector<float>> distantCoverageMips;  // without tiles on actors or the first-person model
+	std::atomic<bool> distantCoverageRequested{ false };
+	uint32_t coverageTileFrame = 0;
 	std::vector<std::pair<uint32_t, uint32_t>> coverageMipSizes;
 	ViewBasis coverageBasis;
+
+	struct TightBox
+	{
+		const void* rendererData = nullptr;
+		const void* rawVertexData = nullptr;
+		uint32_t vertexCount = 0;
+		RE::NiPoint3 boundCenter;
+		float boundRadius = 0.0f;
+		RE::NiPoint3 center;
+		RE::NiPoint3 extent;
+		uint32_t lastUsedFrame = 0;
+		uint32_t testFrame = 0;
+		uint8_t hiddenFrames = 0;
+		bool usable = false;
+		bool hidden = false;
+	};
+
+	static constexpr uint32_t kTightBoxVerticesPerFrame = 200000;
+	static constexpr uint32_t kTightBoxPruneFrames = 600;
+	static constexpr uint32_t kTightBoxTestInterval = 4;  // frames between tests of a visible mesh
+	static constexpr uint8_t kTightBoxHiddenFrames = 4;   // consecutive hidden frames before a mesh is dropped
+
+	std::mutex tightBoxLock;
+	ankerl::unordered_dense::map<const RE::BSGeometry*, TightBox> tightBoxes;
+	std::array<std::atomic<uint8_t>, 65536> tightBoxStamps{};  // low byte of the frame a mesh of this hash last tested hidden
+	uint32_t tightBoxVertexBudget = 0;
+
+	static bool BuildTightBox(TightBox& a_box, RE::BSTriShape* a_shape);
+	void ResetTightBoxes();
 
 	static ViewBasis CaptureBasis(const RE::NiCamera* camera);
 	bool EnsureTileResources();
 	void ReleaseTileResources();
 	void DispatchTileDepth();
 	void ReadTileDepth();
+	void InvalidateTileDepth();
 	void BuildCoverage();
-	float SampleCoverage(float uMin, float vMin, float uMax, float vMax) const;
+	void MarkActorTiles(std::vector<uint8_t>& a_marks) const;
+	bool IsDistantCoverageUsable() const;
+	void BuildCoverageMips(const std::vector<float>& lattice, std::vector<std::vector<float>>& mips) const;
+	void EnsureCoverage();
+	float SampleCoverage(const std::vector<std::vector<float>>& mips, float uMin, float vMin, float uMax, float vMax) const;
+	static constexpr int32_t kFineCoverageTexels = 4;
+	float SampleCoverageFine(const std::vector<std::vector<float>>& mips, float uMin, float vMin, float uMax, float vMax) const;
 	uint32_t RecheckSegment(const RE::NiPoint3& a, const RE::NiPoint3& b, float radius, bool swept) const;
 	bool IsTestedView();
 	bool HasExactResult(RE::BSGeometry* geometry, uint8_t pass);

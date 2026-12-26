@@ -9,6 +9,7 @@
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
+#include "Utils/VertexPositions.h"
 
 #include <RE/B/BSLightingShaderProperty.h>
 #include <RE/B/BSShaderProperty.h>
@@ -19,7 +20,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HiZOcclusion::Settings,
 	enableHiZCulling,
 	sunShadowCulling,
-	staggeredSunShadows)
+	staggeredSunShadows,
+	tightBounds)
 
 #define I18N_KEY_PREFIX "feature.hiz_occlusion."
 
@@ -225,6 +227,10 @@ void HiZOcclusion::DrawSettings()
 
 	{
 		auto _disabled = Util::DisableGuard(!settings.enableHiZCulling);
+		ImGui::Checkbox(T(TKEY("tight_bounds"), "Tight Object Bounds"), &settings.tightBounds);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T(TKEY("tight_bounds_tooltip"), "Also tests each mesh with a box that fits it, which finds hidden walls, roofs and cliffs\nthat the round default bounds miss."));
+		}
 		ImGui::Checkbox(T(TKEY("sun_shadow_culling"), "Sun Shadow Culling (Experimental)"), &settings.sunShadowCulling);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T(TKEY("sun_shadow_culling_tooltip"), "Also skips sun shadow casters whose shadow is hidden from view.\nMay cause missing or popping shadows."));
@@ -305,6 +311,7 @@ void HiZOcclusion::DrawDebugSection()
 				ImGui::Text("%s", T(TKEY("recheck_tooltip"), "Checks hidden objects again with this frame's camera before skipping them."));
 			}
 			ImGui::Text("%s %u", T(TKEY("objects_culled_early"), "Objects culled early:"), stats.earlyCulledCount.load());
+			ImGui::Text("%s %u", T(TKEY("tight_box_culled"), "Found by tight bounds:"), stats.tightBoxCulled.load());
 			ImGui::Text("%s %u", T(TKEY("recheck_revived"), "Brought back by recheck:"), stats.recheckRevived.load());
 			ImGui::Text("%s %u", T(TKEY("recheck_no_coverage"), "Recheck without coverage:"), stats.recheckNoCoverage.load());
 			ImGui::Text("%s %u", T(TKEY("recheck_view_changed"), "Rechecked, view changed:"), stats.recheckViewChanged.load());
@@ -357,7 +364,7 @@ void HiZOcclusion::DrawDebugSection()
 
 bool HiZOcclusion::CullsRenderMode(uint32_t renderMode) const
 {
-	return renderMode == 0 || (settings.sunShadowCulling && IsAdvancedRenderMode(renderMode));
+	return IsMainViewRenderMode(renderMode) || (settings.sunShadowCulling && renderMode == 14);
 }
 
 bool HiZOcclusion::IsCollectingStats() const
@@ -561,6 +568,8 @@ void HiZOcclusion::ClearShaderCache()
 
 void HiZOcclusion::Reset()
 {
+	ResetTightBoxes();
+
 	// sun cascades reset on load
 	if (globals::state->IsMainOrLoadingMenuOpen()) {
 		SunCascades::Reset();
@@ -1856,6 +1865,18 @@ void HiZOcclusion::ReleaseGeometryReferences()
 	pendingGeometryIndex.clear();
 	pendingGeometrySnapshot.clear();
 	geometryBounds.clear();
+	InvalidateTileDepth();
+}
+
+void HiZOcclusion::InvalidateTileDepth()
+{
+	for (auto& slot : tileSlots)
+		slot.pending = false;
+	{
+		std::lock_guard lock(tileLock);
+		latestBasis.valid = false;
+	}
+	coverageFrame.store(UINT32_MAX, std::memory_order_release);
 }
 
 void HiZOcclusion::UpdateCameraMotion()
@@ -1877,6 +1898,7 @@ void HiZOcclusion::UpdateCameraMotion()
 			for (uint32_t i = 0; i < AsyncReadbackState::BUFFER_COUNT; ++i)
 				ReleaseReadbackSlot(i);
 			readbackState.readIndex = readbackState.writeIndex;
+			InvalidateTileDepth();
 		}
 	}
 
@@ -1899,9 +1921,10 @@ uint8_t HiZOcclusion::GetPassKind(uint32_t renderMode)
 	}
 }
 
-bool HiZOcclusion::IsAdvancedRenderMode(uint32_t renderMode)
+// mode 12 is the depth prepass, main draws with depth equal and needs both culled alike
+bool HiZOcclusion::IsMainViewRenderMode(uint32_t renderMode)
 {
-	return renderMode == 12 || renderMode == 14;
+	return renderMode == 0 || renderMode == 12;
 }
 
 const char* HiZOcclusion::GetRenderModeName(uint32_t renderMode)
@@ -1910,7 +1933,7 @@ const char* HiZOcclusion::GetRenderModeName(uint32_t renderMode)
 	case 0:
 		return T(TKEY("render_mode_world"), "World");
 	case 12:
-		return T(TKEY("render_mode_sun_shadow_mask"), "Sun Shadow Mask");
+		return T(TKEY("render_mode_depth_prepass"), "Depth Prepass");
 	case 13:
 		return T(TKEY("render_mode_spot_shadow_map"), "Spot Light Shadow Maps");
 	case 14:
@@ -2244,6 +2267,20 @@ void HiZOcclusion::DispatchTileDepth()
 	slot.renderW = tileRenderW;
 	slot.renderH = tileRenderH;
 	slot.tileSize = tileSize;
+	slot.frame = globals::state->frameCount;
+	slot.actors.clear();
+	const auto addActor = [&slot](RE::Actor* a_actor) {
+		if (const auto* root = a_actor ? a_actor->Get3D(false) : nullptr; root && root->worldBound.radius > 0.0f) {
+			const auto& bound = root->worldBound;
+			slot.actors.emplace_back(bound.center.x, bound.center.y, bound.center.z, bound.radius + kActorMargin);
+		}
+	};
+	addActor(RE::PlayerCharacter::GetSingleton());
+	if (auto* lists = RE::ProcessLists::GetSingleton()) {
+		for (auto& handle : lists->highActorHandles) {
+			addActor(handle.get().get());
+		}
+	}
 	slot.pending = true;
 	tileWriteIndex = (tileWriteIndex + 1) % kTileSlots;
 }
@@ -2295,6 +2332,8 @@ void HiZOcclusion::ReadTileDepth()
 		latestRenderW = slot.renderW;
 		latestRenderH = slot.renderH;
 		latestTileSize = slot.tileSize;
+		latestTileFrame = slot.frame;
+		latestActors = slot.actors;
 	}
 	context->Unmap(slot.staging.get(), 0);
 }
@@ -2302,6 +2341,7 @@ void HiZOcclusion::ReadTileDepth()
 void HiZOcclusion::BuildCoverage()
 {
 	coverageMips.clear();
+	distantCoverageMips.clear();
 	coverageMipSizes.clear();
 	coverageBasis = CaptureBasis(RE::Main::WorldRootCamera());
 
@@ -2315,6 +2355,7 @@ void HiZOcclusion::BuildCoverage()
 		coverageBasis.valid = false;
 		return;
 	}
+	coverageTileFrame = latestTileFrame;
 
 	// tiles share their corners, so the projected quads leave no seams
 	const uint32_t latticeW = countX * kCoverageSamples + 1;
@@ -2344,6 +2385,13 @@ void HiZOcclusion::BuildCoverage()
 
 	// lattice points inside a tile quad take its far depth, a cell needs all its points
 	std::vector<float> lattice(static_cast<size_t>(latticeW) * latticeH, std::numeric_limits<float>::infinity());
+	std::vector<float> distantLattice;
+	std::vector<uint8_t> actorTiles;
+	if (distantCoverageRequested.exchange(false, std::memory_order_relaxed)) {
+		distantLattice = lattice;
+		actorTiles.assign(static_cast<size_t>(countX) * countY, 0);
+		MarkActorTiles(actorTiles);
+	}
 	for (uint32_t y = 0; y < countY; ++y) {
 		for (uint32_t x = 0; x < countX; ++x) {
 			const auto& tile = latestTiles[static_cast<size_t>(y) * rowLength + x];
@@ -2376,6 +2424,7 @@ void HiZOcclusion::BuildCoverage()
 			const float sign = area > 0.0f ? 1.0f : -1.0f;
 			// the tile's farthest pixel may lie behind its corners
 			const float claim = projectedFar * std::max(1.0f, tile.y / cornerFar);
+			bool distant = !distantLattice.empty() && tile.x >= kMinDistantOccluder && !actorTiles[static_cast<size_t>(y) * countX + x];
 
 			float minX = quad[0].x;
 			float minY = quad[0].y;
@@ -2387,6 +2436,7 @@ void HiZOcclusion::BuildCoverage()
 				maxX = std::max(maxX, point.x);
 				maxY = std::max(maxY, point.y);
 			}
+			distant = distant && std::max(maxX - minX, maxY - minY) <= kMaxTileStretch * kCoverageSamples;
 
 			const int32_t pointX0 = static_cast<int32_t>(std::ceil(std::clamp(minX, 0.0f, latticeScaleX + 1.0f)));
 			const int32_t pointY0 = static_cast<int32_t>(std::ceil(std::clamp(minY, 0.0f, latticeScaleY + 1.0f)));
@@ -2395,14 +2445,32 @@ void HiZOcclusion::BuildCoverage()
 			for (int32_t pointY = pointY0; pointY <= pointY1; ++pointY) {
 				for (int32_t pointX = pointX0; pointX <= pointX1; ++pointX) {
 					if (InsideQuad(quad, sign, static_cast<float>(pointX), static_cast<float>(pointY))) {
-						auto& point = lattice[static_cast<size_t>(pointY) * latticeW + pointX];
-						point = std::min(point, claim);
+						const size_t index = static_cast<size_t>(pointY) * latticeW + pointX;
+						lattice[index] = std::min(lattice[index], claim);
+						if (distant) {
+							distantLattice[index] = std::min(distantLattice[index], claim);
+						}
 					}
 				}
 			}
 		}
 	}
 
+	coverageMipSizes.emplace_back(countX, countY);
+	while (coverageMipSizes.back().first > 1 || coverageMipSizes.back().second > 1) {
+		const auto [sourceW, sourceH] = coverageMipSizes.back();
+		coverageMipSizes.emplace_back(std::max(1u, sourceW >> 1), std::max(1u, sourceH >> 1));
+	}
+	BuildCoverageMips(lattice, coverageMips);
+	if (!distantLattice.empty()) {
+		BuildCoverageMips(distantLattice, distantCoverageMips);
+	}
+}
+
+void HiZOcclusion::BuildCoverageMips(const std::vector<float>& lattice, std::vector<std::vector<float>>& mips) const
+{
+	const auto [countX, countY] = coverageMipSizes.front();
+	const uint32_t latticeW = countX * kCoverageSamples + 1;
 	std::vector<float> cells(static_cast<size_t>(countX) * countY, 0.0f);
 	for (uint32_t cellY = 0; cellY < countY; ++cellY) {
 		for (uint32_t cellX = 0; cellX < countX; ++cellX) {
@@ -2417,13 +2485,11 @@ void HiZOcclusion::BuildCoverage()
 	}
 
 	// farthest depth chain
-	coverageMipSizes.emplace_back(countX, countY);
-	coverageMips.push_back(std::move(cells));
-	while (coverageMipSizes.back().first > 1 || coverageMipSizes.back().second > 1) {
-		const auto [sourceW, sourceH] = coverageMipSizes.back();
-		const uint32_t targetW = std::max(1u, sourceW >> 1);
-		const uint32_t targetH = std::max(1u, sourceH >> 1);
-		const auto& source = coverageMips.back();
+	mips.push_back(std::move(cells));
+	for (size_t level = 1; level < coverageMipSizes.size(); ++level) {
+		const auto [sourceW, sourceH] = coverageMipSizes[level - 1];
+		const auto [targetW, targetH] = coverageMipSizes[level];
+		const auto& source = mips.back();
 		std::vector<float> target(static_cast<size_t>(targetW) * targetH, 0.0f);
 		for (uint32_t ty = 0; ty < targetH; ++ty) {
 			for (uint32_t tx = 0; tx < targetW; ++tx) {
@@ -2438,12 +2504,11 @@ void HiZOcclusion::BuildCoverage()
 				target[static_cast<size_t>(ty) * targetW + tx] = value;
 			}
 		}
-		coverageMipSizes.emplace_back(targetW, targetH);
-		coverageMips.push_back(std::move(target));
+		mips.push_back(std::move(target));
 	}
 }
 
-float HiZOcclusion::SampleCoverage(float uMin, float vMin, float uMax, float vMax) const
+float HiZOcclusion::SampleCoverage(const std::vector<std::vector<float>>& mips, float uMin, float vMin, float uMax, float vMax) const
 {
 	const auto [baseW, baseH] = coverageMipSizes.front();
 	const float pxMinX = uMin * baseW;
@@ -2452,7 +2517,7 @@ float HiZOcclusion::SampleCoverage(float uMin, float vMin, float uMax, float vMa
 	const float pxMaxY = vMax * baseH;
 
 	const float extent = std::max(std::max(pxMaxX - pxMinX, pxMaxY - pxMinY), 1.0f);
-	const int32_t lastLevel = static_cast<int32_t>(coverageMips.size()) - 1;
+	const int32_t lastLevel = static_cast<int32_t>(mips.size()) - 1;
 	int32_t level = std::min(static_cast<int32_t>(std::ceil(std::log2(extent))), lastLevel);
 	if (level > 0) {
 		const float finer = std::exp2(-static_cast<float>(level - 1));
@@ -2464,7 +2529,7 @@ float HiZOcclusion::SampleCoverage(float uMin, float vMin, float uMax, float vMa
 	}
 
 	const auto [mipW, mipH] = coverageMipSizes[level];
-	const auto& mip = coverageMips[level];
+	const auto& mip = mips[level];
 	const float scale = std::exp2(-static_cast<float>(level));
 	const int32_t lastX = static_cast<int32_t>(mipW) - 1;
 	const int32_t lastY = static_cast<int32_t>(mipH) - 1;
@@ -2503,6 +2568,9 @@ uint32_t HiZOcclusion::RecheckSegment(const RE::NiPoint3& a, const RE::NiPoint3&
 	if (swept) {
 		ExtendRect(basis, b, radius, uMin, vMin, uMax, vMax);
 	}
+	if (!std::isfinite(uMin + vMin + uMax + vMax)) {
+		return kSegmentUndecided;
+	}
 
 	const float bandU = swept ? GuardBandUV(basis.guardScaleX, kGuardAngle) : 0.0f;
 	const float bandV = swept ? GuardBandUV(basis.guardScaleY, kGuardAngle) : 0.0f;
@@ -2516,7 +2584,7 @@ uint32_t HiZOcclusion::RecheckSegment(const RE::NiPoint3& a, const RE::NiPoint3&
 		return kSegmentUndecided;
 	}
 
-	const float occluder = SampleCoverage(uMin, vMin, uMax, vMax);
+	const float occluder = SampleCoverage(coverageMips, uMin, vMin, uMax, vMax);
 	return zMin <= occluder * (1.0f + kConservativeBias) ? kSegmentVisible : kSegmentHidden;
 }
 
@@ -2573,7 +2641,7 @@ bool HiZOcclusion::HasExactResult(RE::BSGeometry* geometry, uint8_t pass)
 	return true;
 }
 
-bool HiZOcclusion::RecheckHidden(RE::BSGeometry* geometry, uint8_t pass)
+void HiZOcclusion::EnsureCoverage()
 {
 	const uint32_t frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
 	if (coverageFrame.load(std::memory_order_acquire) != frame) {
@@ -2583,6 +2651,271 @@ bool HiZOcclusion::RecheckHidden(RE::BSGeometry* geometry, uint8_t pass)
 			coverageFrame.store(frame, std::memory_order_release);
 		}
 	}
+}
+
+bool HiZOcclusion::IsDistantCoverageUsable() const
+{
+	const uint32_t frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
+	return coverageBasis.valid && !distantCoverageMips.empty() && frame - coverageTileFrame <= kMaxTileAge;
+}
+
+bool HiZOcclusion::GetDistantView(RE::NiPoint3& a_eye, RE::NiPoint3& a_forward)
+{
+	// registration runs before this frame's prepass
+	const uint32_t frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
+	if (!loaded || !settings.enableHiZCulling || !resourcesSetup || frame - lastBuiltFrame.load(std::memory_order_relaxed) > 1) {
+		return false;
+	}
+	distantCoverageRequested.store(true, std::memory_order_relaxed);
+	EnsureCoverage();
+
+	std::shared_lock lock(coverageLock);
+	if (!IsDistantCoverageUsable()) {
+		return false;
+	}
+	a_eye = coverageBasis.eye;
+	a_forward = coverageBasis.forward;
+	return true;
+}
+
+// finest level where the rect spans at most kFineCoverageTexels texels per side
+float HiZOcclusion::SampleCoverageFine(const std::vector<std::vector<float>>& mips, float uMin, float vMin, float uMax, float vMax) const
+{
+	const auto [baseW, baseH] = coverageMipSizes.front();
+	for (size_t level = 0; level < mips.size(); ++level) {
+		const auto [mipW, mipH] = coverageMipSizes[level];
+		const float scale = std::exp2(-static_cast<float>(level));
+		const auto texel = [scale](float a_value, uint32_t a_base, uint32_t a_size) {
+			return std::clamp(static_cast<int32_t>(a_value * a_base * scale), 0, static_cast<int32_t>(a_size) - 1);
+		};
+		const int32_t x0 = texel(uMin, baseW, mipW);
+		const int32_t x1 = texel(uMax, baseW, mipW);
+		const int32_t y0 = texel(vMin, baseH, mipH);
+		const int32_t y1 = texel(vMax, baseH, mipH);
+		if (x1 - x0 >= kFineCoverageTexels || y1 - y0 >= kFineCoverageTexels) {
+			continue;
+		}
+		float depth = 0.0f;
+		for (int32_t y = y0; y <= y1; ++y) {
+			for (int32_t x = x0; x <= x1; ++x) {
+				depth = std::max(depth, mips[level][static_cast<size_t>(y) * mipW + x]);
+			}
+		}
+		return depth;
+	}
+	return std::numeric_limits<float>::infinity();
+}
+
+HiZOcclusion::BoxVisibility HiZOcclusion::TestDistantBox(const RE::NiPoint3& a_center, const std::array<RE::NiPoint3, 3>& a_halfAxes)
+{
+	std::shared_lock lock(coverageLock);
+	if (!IsDistantCoverageUsable()) {
+		return BoxVisibility::kVisible;
+	}
+
+	const auto& basis = coverageBasis;
+	const float center = ViewDepth(basis, a_center);
+	const float reach = std::abs(a_halfAxes[0].Dot(basis.forward)) + std::abs(a_halfAxes[1].Dot(basis.forward)) + std::abs(a_halfAxes[2].Dot(basis.forward));
+	if (center + reach <= basis.nearPlane) {
+		return BoxVisibility::kOutside;
+	}
+	const float zMin = center - reach;
+	if (zMin <= basis.nearPlane || zMin >= basis.farPlane) {
+		return BoxVisibility::kVisible;
+	}
+
+	float uMin = std::numeric_limits<float>::max();
+	float vMin = std::numeric_limits<float>::max();
+	float uMax = std::numeric_limits<float>::lowest();
+	float vMax = std::numeric_limits<float>::lowest();
+	for (uint32_t i = 0; i < 8; ++i) {
+		const auto corner = a_center + a_halfAxes[0] * ((i & 1) ? 1.0f : -1.0f) + a_halfAxes[1] * ((i & 2) ? 1.0f : -1.0f) + a_halfAxes[2] * ((i & 4) ? 1.0f : -1.0f);
+		const auto projected = Project(basis, corner);
+		uMin = std::min(uMin, projected.u);
+		vMin = std::min(vMin, projected.v);
+		uMax = std::max(uMax, projected.u);
+		vMax = std::max(vMax, projected.v);
+	}
+	if (!std::isfinite(uMin + vMin + uMax + vMax)) {
+		return BoxVisibility::kVisible;
+	}
+	if (uMax < 0.0f || vMax < 0.0f || uMin > 1.0f || vMin > 1.0f) {
+		return BoxVisibility::kOutside;
+	}
+	const float occluder = SampleCoverageFine(distantCoverageMips, std::max(uMin, 0.0f), std::max(vMin, 0.0f), std::min(uMax, 1.0f), std::min(vMax, 1.0f));
+	return zMin > occluder * (1.0f + kConservativeBias) ? BoxVisibility::kHidden : BoxVisibility::kVisible;
+}
+
+bool HiZOcclusion::BuildTightBox(TightBox& a_box, RE::BSTriShape* a_shape)
+{
+	const auto& geometryData = a_shape->GetGeometryRuntimeData();
+	if (geometryData.skinInstance || !netimmerse_cast<RE::BSLightingShaderProperty*>(geometryData.shaderProperty.get())) {
+		return false;
+	}
+	const Util::VertexPositions positions(*geometryData.rendererData);
+	if (!positions || !a_box.vertexCount) {
+		return false;
+	}
+
+	RE::NiPoint3 lo{ FLT_MAX, FLT_MAX, FLT_MAX };
+	RE::NiPoint3 hi{ -FLT_MAX, -FLT_MAX, -FLT_MAX };
+	for (uint32_t i = 0; i < a_box.vertexCount; ++i) {
+		const auto p = positions[i];
+		if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
+			return false;
+		}
+		lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) };
+		hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+	}
+
+	// a box that disagrees with the mesh's own bound was read wrong
+	const float radius = a_box.boundRadius;
+	const float limit = radius * 1.01f + 16.0f;
+	const auto& bound = a_box.boundCenter;
+	if (radius <= 0.0f || lo.x < bound.x - limit || lo.y < bound.y - limit || lo.z < bound.z - limit ||
+		hi.x > bound.x + limit || hi.y > bound.y + limit || hi.z > bound.z + limit || 0.5f * (hi - lo).Length() < 0.25f * radius) {
+		return false;
+	}
+
+	// tree sway moves vertices in the shader
+	const bool sways = geometryData.shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim);
+	const float margin = 8.0f + radius * (sways ? 0.1f : 0.02f);
+	a_box.center = (lo + hi) * 0.5f;
+	a_box.extent = (hi - lo) * 0.5f + RE::NiPoint3{ margin, margin, margin };
+	return true;
+}
+
+bool HiZOcclusion::IsTightBoxHidden(RE::BSGeometry* a_geometry)
+{
+	if (!settings.tightBounds) {
+		return false;
+	}
+
+	// visible meshes take turns, so most registrations end here
+	const uint32_t frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
+	const auto hash = static_cast<uint32_t>((static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(a_geometry) >> 4) * 0x9E3779B97F4A7C15ull) >> 48);
+	auto& stamp = tightBoxStamps[hash];
+	const auto age = static_cast<uint8_t>(static_cast<uint8_t>(frame) - stamp.load(std::memory_order_relaxed));
+	if (age > 1 && (hash + frame) % kTightBoxTestInterval != 0) {
+		return false;
+	}
+
+	using Type = RE::BSGeometry::Type;
+	const auto type = a_geometry->GetType();
+	if (type != Type::kTriShape && type != Type::kMeshLODTriShape && type != Type::kSubIndexTriShape) {
+		return false;
+	}
+	const auto* data = a_geometry->GetGeometryRuntimeData().rendererData;
+	if (!data) {
+		return false;
+	}
+	auto* shape = static_cast<RE::BSTriShape*>(a_geometry);
+	const uint32_t vertexCount = shape->GetTrishapeRuntimeData().vertexCount;
+	const auto& bound = a_geometry->GetModelData().modelBound;
+
+	std::lock_guard lock(tightBoxLock);
+	auto& box = tightBoxes[a_geometry];
+	box.lastUsedFrame = frame;
+	if (box.rendererData != data || box.rawVertexData != data->rawVertexData || box.vertexCount != vertexCount || box.boundCenter != bound.center || box.boundRadius != bound.radius) {
+		if (!tightBoxVertexBudget) {
+			return false;
+		}
+		tightBoxVertexBudget -= std::min(tightBoxVertexBudget, vertexCount);
+		box = { .rendererData = data, .rawVertexData = data->rawVertexData, .vertexCount = vertexCount, .boundCenter = bound.center, .boundRadius = bound.radius, .lastUsedFrame = frame };
+		box.usable = BuildTightBox(box, shape);
+	}
+	if (!box.usable) {
+		return false;
+	}
+	if (box.testFrame == frame) {
+		return box.hidden;
+	}
+
+	const bool consecutive = box.testFrame + 1 == frame;
+	box.testFrame = frame;
+	box.hidden = false;
+	if (!consecutive) {
+		box.hiddenFrames = 0;
+	}
+
+	RE::NiPoint3 eye;
+	RE::NiPoint3 forward;
+	bool hidden = false;
+	if (GetDistantView(eye, forward)) {
+		const auto& world = a_geometry->world;
+		const auto axis = [&world](const RE::NiPoint3& a_axis) { return world.rotate * (a_axis * world.scale); };
+		hidden = TestDistantBox(axis(box.center) + world.translate, { axis({ box.extent.x, 0.0f, 0.0f }), axis({ 0.0f, box.extent.y, 0.0f }), axis({ 0.0f, 0.0f, box.extent.z }) }) != BoxVisibility::kVisible;
+	}
+	box.hiddenFrames = hidden ? static_cast<uint8_t>(std::min<int>(box.hiddenFrames + 1, kTightBoxHiddenFrames)) : uint8_t(0);
+	if (hidden) {
+		stamp.store(static_cast<uint8_t>(frame), std::memory_order_relaxed);
+	}
+	box.hidden = box.hiddenFrames >= kTightBoxHiddenFrames;
+	if (box.hidden) {
+		stats.tightBoxCulled.fetch_add(1, std::memory_order_relaxed);
+	}
+	return box.hidden;
+}
+
+void HiZOcclusion::ResetTightBoxes()
+{
+	std::lock_guard lock(tightBoxLock);
+	tightBoxVertexBudget = kTightBoxVerticesPerFrame;
+	if (!settings.enableHiZCulling || !settings.tightBounds) {
+		tightBoxes.clear();
+		return;
+	}
+	const uint32_t frame = globals::state->frameCount;
+	if (frame % kTightBoxPruneFrames == 0) {
+		std::erase_if(tightBoxes, [frame](const auto& a_entry) { return frame - a_entry.second.lastUsedFrame > kTightBoxPruneFrames; });
+	}
+}
+
+// actors can move away faster than the readback shows what they uncover
+void HiZOcclusion::MarkActorTiles(std::vector<uint8_t>& a_marks) const
+{
+	const auto& basis = latestBasis;
+	const float tilesX = static_cast<float>(latestRenderW) / static_cast<float>(latestTileSize);
+	const float tilesY = static_cast<float>(latestRenderH) / static_cast<float>(latestTileSize);
+	const auto toTile = [](float a_value, float a_tiles, uint32_t a_count) {
+		return static_cast<uint32_t>(std::clamp(a_value * a_tiles, 0.0f, static_cast<float>(a_count - 1)));
+	};
+	for (const auto& actor : latestActors) {
+		const RE::NiPoint3 center{ actor.x, actor.y, actor.z };
+		const float depth = ViewDepth(basis, center);
+		const float nearDepth = depth - actor.w;
+		const float farDepth = depth + actor.w;
+		if (farDepth <= basis.nearPlane) {
+			continue;
+		}
+		float uMin = 0.0f;
+		float vMin = 0.0f;
+		float uMax = 1.0f;
+		float vMax = 1.0f;
+		if (nearDepth > basis.nearPlane) {
+			uMin = vMin = std::numeric_limits<float>::max();
+			uMax = vMax = std::numeric_limits<float>::lowest();
+			ExtendRect(basis, center, actor.w, uMin, vMin, uMax, vMax);
+			if (!std::isfinite(uMin + vMin + uMax + vMax) || uMax < 0.0f || vMax < 0.0f || uMin > 1.0f || vMin > 1.0f) {
+				continue;
+			}
+		}
+		const uint32_t lastX = toTile(uMax, tilesX, latestTileCountX);
+		const uint32_t lastY = toTile(vMax, tilesY, latestTileCountY);
+		for (uint32_t y = toTile(vMin, tilesY, latestTileCountY); y <= lastY; ++y) {
+			for (uint32_t x = toTile(uMin, tilesX, latestTileCountX); x <= lastX; ++x) {
+				const auto& tile = latestTiles[static_cast<size_t>(y) * (latestTileCountX + 1) + x];
+				if (tile.x <= farDepth && tile.y >= nearDepth) {
+					a_marks[static_cast<size_t>(y) * latestTileCountX + x] = 1;
+				}
+			}
+		}
+	}
+}
+
+bool HiZOcclusion::RecheckHidden(RE::BSGeometry* geometry, uint8_t pass)
+{
+	EnsureCoverage();
 
 	std::shared_lock lock(coverageLock);
 	if (!coverageBasis.valid || coverageMips.empty()) {
