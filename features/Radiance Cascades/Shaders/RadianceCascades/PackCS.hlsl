@@ -1,7 +1,4 @@
-// Upsamples the half-resolution irradiance + AO to full resolution, depth-aware, for the deferred
-// composite (RcTexture there): rgb irradiance / pi in linear units, AO in w.
-// With DetailAO the AO is the full-resolution traced one, and the traced ambient keeps only its
-// far share (ambient over cascade AO) before that AO is applied.
+// Upsamples the work grid's irradiance (/ pi) and AO (w) to full resolution for the deferred composite, re-aimed at each pixel's own normal.
 
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
@@ -24,8 +21,16 @@ static const float kMinCascadeAO = 0.05;
 	if (any(dtid.xy >= FullSize))
 		return;
 
+	const float depth = FullDepth[dtid.xy];
+	// the composite reads nothing at sky pixels
+	if (depth >= 1.0 - 1e-6) {
+		OutPacked[dtid.xy] = float4(0, 0, 0, 1);
+		OutAmbient[dtid.xy] = 1;
+		return;
+	}
+
 	float2 fullUV = (dtid.xy + 0.5) / (float2)FullSize;
-	float viewZ = SharedData::GetScreenDepth(FullDepth[dtid.xy]);
+	float viewZ = SharedData::GetScreenDepth(depth);
 	const float3 N = normalize(GBuffer::DecodeNormal(NormalRoughness[dtid.xy].xy));
 	const float3 P = float3((NDCToViewMul * fullUV + NDCToViewAdd) * viewZ, viewZ);
 
@@ -46,8 +51,7 @@ static const float kMinCascadeAO = 0.05;
 		float w = ((k & 1) ? f.x : 1 - f.x) * ((k >> 1) ? f.y : 1 - f.y);
 		const float4 dn = DepthNormal[p];
 		const float facing = saturate(dot(dn.yzw, N));
-		// Distance from the work pixel's plane rather than depth: ground seen at a grazing angle changes
-		// depth quickly from pixel to pixel, and a depth test would keep only the nearest tap.
+		// Distance from the work pixel's plane rather than depth, which changes quickly across ground seen at a grazing angle.
 		const float planeDistance = abs(dot(WorkToViewPosition(p + 0.5, dn.x) - P, dn.yzw));
 		w *= (exp(-planeDistance / max(viewZ * 0.02, 1.0)) + 1e-4) * (facing * facing + 0.02);
 		const float4 irradianceAO = IrradianceAO[p];
@@ -81,7 +85,7 @@ static const float kMinCascadeAO = 0.05;
 		float3 traced = saturate(accAmbient / max(wsum, 1e-7));
 		if (detailAO)
 			traced *= visibility;
-		const float luminance = max(dot(traced, float3(0.2126, 0.7152, 0.0722)), 1e-4);
+		const float luminance = max(dot(traced, kLuminance), 1e-4);
 		traced *= pow(luminance, AOPower) / luminance;
 		OutAmbient[dtid.xy] = float4(lerp(ao, traced, AmbientAmount), 1);
 	}

@@ -1,11 +1,4 @@
-// Builds the half-resolution inputs: view depth + view normal, the slope of the depth across the
-// screen, and lit radiance (mip 0) with surface coverage in alpha. Sky gets kSkyViewZ and zero coverage.
-// The radiance leaves out the share of the game's ambient term that does not bounce: indoors it
-// stands in for bounced light, and under Replace Ambient the composite removes it from the scene.
-// Last frame's indirect light times albedo is added on top, so light keeps bouncing over frames;
-// it is reprojected only from texels at this surface's depth and facing (the resolve's test), so it
-// never leaks across disocclusions or creases; an uncovered pixel takes it from the same surface beside it.
-// The radiance's mips are built afterwards by DownsampleCS.
+// Builds the half-resolution inputs of the cascades: depth, normal, the surface pyramid's first level, and the lit radiance with last frame's bounce.
 
 #include "Common/ColorManagement.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -29,10 +22,11 @@ Texture2D<float4> SrcMasks : register(t4);         // z: luminance of the ambien
 Texture2D<float4> PrevIrradiance : register(t5);   // last frame's resolved indirect light, work grid
 Texture2D<float2> MotionVectors : register(t6);    // full resolution, uv units
 Texture2D<float4> PrevDepthNormal : register(t8);  // last frame's work-grid view z and normal
+Texture2D<float2> SrcMasks2 : register(t9);        // x: 1 - the skin AO Lighting divided out of the albedo on SSS skin
 
 RWTexture2D<float4> OutDepthNormal : register(u0);  // x: view z, yzw: view normal
-RWTexture2D<float4> OutRadiance : register(u1);
-RWTexture2D<float2> OutDepthSlope : register(u2);  // change of 1 / view z per work pixel in x and y, relative to its value
+RWTexture2D<float4> OutRadiance : register(u1);     // a: coverage, 0 for sky and the first-person body
+RWTexture2D<uint2> OutSurface : register(u2);       // as Surface in CascadeCS
 
 static const float kMaxSlope = 0.1;
 
@@ -99,7 +93,7 @@ float RelativeSlope(float centre, float before, float after)
 	if (abs(depth - 1.0) <= 1e-6) {
 		OutDepthNormal[dtid.xy] = float4(kSkyViewZ, normal);
 		OutRadiance[dtid.xy] = 0;
-		OutDepthSlope[dtid.xy] = 0;
+		OutSurface[dtid.xy] = 0;
 		return;
 	}
 
@@ -111,7 +105,7 @@ float RelativeSlope(float centre, float before, float after)
 	const float3 geometricNormal = -normalize(float3(planeGradient, 1.0 - dot(planeGradient, NDCToViewMul * uv + NDCToViewAdd)));
 	const float3 workNormal = dot(geometricNormal, normal) > 0.5 ? geometricNormal : normal;
 	OutDepthNormal[dtid.xy] = float4(viewZ, workNormal);
-	OutDepthSlope[dtid.xy] = slope;
+	OutSurface[dtid.xy] = uint2(asuint(1.0 / viewZ), PackSlope(slope));
 
 	// The first-person body and weapon are not part of the world: they neither light it nor colour its bounce.
 	if (viewZ < kFirstPersonDepth) {
@@ -124,9 +118,11 @@ float RelativeSlope(float centre, float before, float after)
 	const float4 green = SrcRadiance.GatherGreen(samplerPointClamp, fullUV);
 	const float4 blue = SrcRadiance.GatherBlue(samplerPointClamp, fullUV);
 	float3 scene = 0;
-	[branch] if (AmbientBounce < 1.0)
+	const float3 P = WorkToViewPosition(dtid.xy + 0.5, viewZ);
+	const float replaced = (1.0 - AmbientBounce) * InteriorShare(P);
+	[branch] if (replaced > 0)
 	{
-		const float3 ambientLight = AmbientColor(normalize(FrameBuffer::ViewToWorld(normal, false)), FrameBuffer::ViewToWorld(WorkToViewPosition(dtid.xy + 0.5, viewZ)));
+		const float3 ambientLight = AmbientColor(normalize(FrameBuffer::ViewToWorld(normal, false)), FrameBuffer::ViewToWorld(P));
 		const float4 albedoRed = SrcAlbedo.GatherRed(samplerPointClamp, fullUV);
 		const float4 albedoGreen = SrcAlbedo.GatherGreen(samplerPointClamp, fullUV);
 		const float4 albedoBlue = SrcAlbedo.GatherBlue(samplerPointClamp, fullUV);
@@ -139,7 +135,7 @@ float RelativeSlope(float centre, float before, float after)
 			ambient = max(0, Color::YCoCgToRGB(ambient));
 			const float3 ratio = ambient > 0 ? lit / ambient : 1.0;
 			ambient *= min(1.0, min(ratio.x, min(ratio.y, ratio.z)));
-			scene += surface[k] * (lit - ambient * (1.0 - AmbientBounce));
+			scene += surface[k] * (lit - ambient * replaced);
 		}
 	}
 	else
@@ -153,7 +149,7 @@ float RelativeSlope(float centre, float before, float after)
 		const float2 prevUV = uv + MotionVectors[fullPixel];
 		const float2 prevPos = prevUV * WorkSize - 0.5;
 		if (all(prevPos > -2.0) && all(prevPos < WorkSize + 1.0)) {
-			const float3 prevWS = FrameBuffer::ViewToWorld(WorkToViewPosition(dtid.xy + 0.5, viewZ)) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
+			const float3 prevWS = FrameBuffer::ViewToWorld(P) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 			const float stillZ = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1)).w;
 			const float tolerance = max(viewZ * 0.05, 1.0);
 			const int2 base = (int2)floor(prevPos);
@@ -183,7 +179,9 @@ float RelativeSlope(float centre, float before, float after)
 					}
 				}
 			}
-			const float3 albedo = ColorManagement::SceneToLinear(SrcAlbedo[fullPixel].rgb / Color::PBRLightingScale);
+			const float2 skinMask = SrcMasks[fullPixel].xy;
+			const float skinAO = skinMask.x > 0.0 && skinMask.y < 1.5 ? 1.0 - SrcMasks2[fullPixel].x : 1.0;
+			const float3 albedo = saturate(ColorManagement::SceneToLinear(SrcAlbedo[fullPixel].rgb * skinAO / Color::PBRLightingScale));
 			if (weight > 1e-3)
 				radiance += max(bounce / weight, 0) * albedo * MultiBounce;
 		}

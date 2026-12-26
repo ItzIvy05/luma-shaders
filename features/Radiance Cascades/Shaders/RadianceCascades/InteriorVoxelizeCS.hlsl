@@ -1,7 +1,4 @@
-// interior voxels: the cell's static triangles into the brick grid
-// stage 0 marks the bricks a triangle touches, 1 numbers them, 2 writes the light pass's dispatch, 3 sets the voxel bits
-// stage 4 sums each cell's vertex colour and keeps a mesh covering it, 5 averages the colour
-// a region build clears its bricks first (stage 6), then runs the same stages clipped to them
+// An interior cell's static triangles into the voxel grid, all of it or a region: the bricks round a door, or those the grid moves onto.
 
 #include "Common/ColorManagement.hlsli"
 #include "RadianceCascades/Interior.hlsli"
@@ -20,8 +17,8 @@ struct Instance
 	float4 rows[3];  // world = rows * (local, 1), scale folded in
 	uint mesh;
 	uint triangleStart;
-	uint flags;  // bit 0 two-sided, bit 1 vertex colours tint it
-	uint pad;
+	uint flags;    // bit 0 two-sided, bit 1 vertex colours tint it
+	uint surface;  // row in the instance tables
 };
 
 ByteAddressBuffer Vertices : register(t0);
@@ -30,19 +27,43 @@ StructuredBuffer<Mesh> Meshes : register(t2);
 StructuredBuffer<Instance> Instances : register(t3);
 
 RWTexture3D<uint> BrickMap : register(u0);  // brick index + 1, 0 empty
-RWStructuredBuffer<uint> Occupancy : register(u1);
-RWStructuredBuffer<uint> CellInfo : register(u2);  // bits 0-7 solid voxels, 8-13 faces a surface looks out of
-RWStructuredBuffer<uint> BrickCoords : register(u3);
-RWByteAddressBuffer Args : register(u4);  // brick count, 1, 1
-RWStructuredBuffer<uint> TintSums : register(u5);      // per cell r, g, b, count in its first four radiance words, before the first relight
-RWStructuredBuffer<uint> CellInstance : register(u6);  // instance + 1 of a mesh covering the cell
-RWStructuredBuffer<uint> CellTint : register(u7);      // RGB9E5
+RWStructuredBuffer<uint> BrickCoords : register(u1);
+RWByteAddressBuffer Args : register(u2);               // bricks numbered, 1, 1
+RWStructuredBuffer<uint> CellInfo : register(u3);      // at kStageCount the bricks of the whole cell instead, 64 bits a block of 4^3
+RWStructuredBuffer<uint> TintSums : register(u4);      // per cell r, g, b, count in its first four radiance words, until the next relight
+RWStructuredBuffer<uint> CellInstance : register(u5);  // instance + 1 of a mesh covering the cell
+RWStructuredBuffer<uint> CellTint : register(u6);      // RGB9E5
+RWStructuredBuffer<uint> FreeBricks : register(u7);    // the slots InteriorSlideCS took back: their number, then each
 
-static const uint kModeMark = 0;
-static const uint kModeFill = 1;
-static const uint kModeTint = 2;
+static const uint kStageCount = 0;  // Stage, mirrors InteriorVoxels.cpp
+static const uint kStageMark = 1;
+static const uint kStageNumber = 2;
+static const uint kStageArgs = 3;
+static const uint kStageFill = 4;
+static const uint kStageTint = 5;
+static const uint kStageRegionClear = 6;
+static const uint kBrickMarked = 0x80000000u;
+static const float kTintScale = 1024.0;  // vertex colour sums are fixed point
 
 static const float kFrontSlope = 0.3;  // normal share along an axis before that face counts
+static const uint kGroupThreads = 64;
+
+// A triangle in cells of the grid, bricks or voxels by the stage, and the box of them it can touch in the region.
+struct Shape
+{
+	float3 q[3];
+	float3 n;
+	int3 lo;
+	int3 hi;
+	uint axis;  // the one its normal runs closest to
+	uint front;
+	uint3 tint;
+	uint instanceKey;
+};
+
+// a triangle can span the grid while its neighbours touch one cell, so the group's threads share the columns of all its triangles
+groupshared Shape gShapes[kGroupThreads];
+groupshared uint gColumns[kGroupThreads];  // of the group's triangles up to and with this one
 
 uint FindInstance(uint tri)
 {
@@ -124,61 +145,56 @@ bool TriangleBoxOverlap(float3 v0, float3 v1, float3 v2, float h)
 	return !AxisSeparates(cross(e[0], e[1]), v0, v1, v2, h);
 }
 
-// every cell of size cellSize (grid units of dims) the triangle overlaps, walked as columns along its dominant axis
-void Rasterize(float3 q0, float3 q1, float3 q2, float3 n, int scale, uint mode, uint front, uint3 tint, uint instanceKey)
+// A cell the triangle overlaps: noted for its brick, or filled.
+void Touch(uint3 cell, Shape shape)
 {
-	const int3 cmin = max((int3)floor(min(q0, min(q1, q2))), (int3)RegionMin * scale);
-	const int3 cmax = min((int3)floor(max(q0, max(q1, q2))), (int3)RegionMax * scale - 1);
-	if (any(cmin > cmax)) {
+	if (Stage == kStageCount) {
+		const uint3 block = cell >> 2;
+		const uint3 blocks = (GridDims + 3) >> 2;
+		const uint bit = CellInBrick(cell & 3u);
+		InterlockedOr(CellInfo[2 * (block.x + blocks.x * (block.y + blocks.y * block.z)) + (bit >> 5)], 1u << (bit & 31u));
 		return;
 	}
-	const float3 an = abs(n);
-	const uint ax = an.x >= an.y && an.x >= an.z ? 0 : (an.y >= an.z ? 1 : 2);
+	if (Stage == kStageMark) {
+		InterlockedOr(BrickMap[cell], kBrickMarked);
+		return;
+	}
+	const uint brick = BrickMap[cell >> 3];
+	if (brick == 0)
+		return;
+	const uint index = (brick - 1) * kBrickCells + CellInBrick((cell >> 1) & 3u);
+	InterlockedOr(CellInfo[index], (1u << VoxelInCell(cell)) | (shape.front << 8));
+	InterlockedAdd(TintSums[index * kCellFaces], shape.tint.x);
+	InterlockedAdd(TintSums[index * kCellFaces + 1], shape.tint.y);
+	InterlockedAdd(TintSums[index * kCellFaces + 2], shape.tint.z);
+	InterlockedAdd(TintSums[index * kCellFaces + 3], 1u);
+	InterlockedMax(CellInstance[index], shape.instanceKey);
+}
+
+// The cells the triangle overlaps in one column along its axis.
+void DrawColumn(Shape shape, uint column)
+{
+	const uint ax = shape.axis;
 	const uint au = (ax + 1) % 3;
 	const uint aw = (ax + 2) % 3;
-	const float d = dot(n, q0);
-	const float h = 0.5 + 1e-4;
-	[loop] for (int iu = cmin[au]; iu <= cmax[au]; ++iu)
+	const uint width = shape.hi[au] - shape.lo[au] + 1;
+	const int iu = shape.lo[au] + (int)(column % width);
+	const int iw = shape.lo[aw] + (int)(column / width);
+	const float3 n = shape.n;
+	const float4 corners = (dot(n, shape.q[0]) - n[au] * float4(iu, iu + 1, iu, iu + 1) - n[aw] * float4(iw, iw, iw + 1, iw + 1)) / n[ax];
+	const int lo = max((int)floor(min(min(corners.x, corners.y), min(corners.z, corners.w))), shape.lo[ax]);
+	const int hi = min((int)floor(max(max(corners.x, corners.y), max(corners.z, corners.w))), shape.hi[ax]);
+	[loop] for (int ia = lo; ia <= hi; ++ia)
 	{
-		[loop] for (int iw = cmin[aw]; iw <= cmax[aw]; ++iw)
-		{
-			const float4 corners = (d - n[au] * float4(iu, iu + 1, iu, iu + 1) - n[aw] * float4(iw, iw, iw + 1, iw + 1)) / n[ax];
-			const int lo = max((int)floor(min(min(corners.x, corners.y), min(corners.z, corners.w))), cmin[ax]);
-			const int hi = min((int)floor(max(max(corners.x, corners.y), max(corners.z, corners.w))), cmax[ax]);
-			[loop] for (int ia = lo; ia <= hi; ++ia)
-			{
-				const int3 cell = ax == 0 ? int3(ia, iu, iw) : (ax == 1 ? int3(iw, ia, iu) : int3(iu, iw, ia));
-				const float3 centre = cell + 0.5;
-				if (!TriangleBoxOverlap(q0 - centre, q1 - centre, q2 - centre, h)) {
-					continue;
-				}
-				if (mode == kModeMark) {
-					InterlockedOr(BrickMap[(uint3)cell], kBrickMarked);
-					continue;
-				}
-				const uint brick = BrickMap[(uint3)cell >> 3];
-				if (brick == 0) {
-					continue;
-				}
-				const uint3 local = (uint3)cell & 7u;
-				const uint cellIndex = (brick - 1) * kBrickCells + CellIndex(local);
-				if (mode == kModeTint) {
-					InterlockedAdd(TintSums[cellIndex * kCellFaces], tint.x);
-					InterlockedAdd(TintSums[cellIndex * kCellFaces + 1], tint.y);
-					InterlockedAdd(TintSums[cellIndex * kCellFaces + 2], tint.z);
-					InterlockedAdd(TintSums[cellIndex * kCellFaces + 3], 1u);
-					InterlockedMax(CellInstance[cellIndex], instanceKey);
-					continue;
-				}
-				const uint bit = VoxelBit(local);
-				InterlockedOr(Occupancy[(brick - 1) * kBrickWords + (bit >> 5)], 1u << (bit & 31u));
-				InterlockedOr(CellInfo[cellIndex], (1u << VoxelInCell(local)) | (front << 8));
-			}
-		}
+		const int3 cell = ax == 0 ? int3(ia, iu, iw) : (ax == 1 ? int3(iw, ia, iu) : int3(iu, iw, ia));
+		const float3 centre = cell + 0.5;
+		if (TriangleBoxOverlap(shape.q[0] - centre, shape.q[1] - centre, shape.q[2] - centre, 0.5 + 1e-4))
+			Touch((uint3)cell, shape);
 	}
 }
 
-void VoxelizeTriangle(uint tri, uint mode)
+// Leaves the thread's triangle in gShapes; returns how many columns it may touch.
+uint SetUpTriangle(uint tri, uint thread)
 {
 	const uint instanceIndex = FindInstance(tri);
 	const Instance instance = Instances[instanceIndex];
@@ -192,10 +208,21 @@ void VoxelizeTriangle(uint tri, uint mode)
 	const float3 p2 = ToWorld(instance, ReadPosition(mesh, i2));
 	float3 n = cross(p1 - p0, p2 - p0);
 	const float area = length(n);
-	if (area < 1e-6) {
-		return;
-	}
+	if (area < 1e-6)
+		return 0;
 	n /= area;
+
+	const bool voxels = Stage == kStageFill;
+	const float cellSize = voxels ? kVoxelSize : kBrickSize;
+	const int scale = voxels ? (int)kBrickVoxels : 1;
+	Shape shape;
+	shape.q[0] = (p0 - GridOrigin) / cellSize;
+	shape.q[1] = (p1 - GridOrigin) / cellSize;
+	shape.q[2] = (p2 - GridOrigin) / cellSize;
+	shape.lo = max((int3)floor(min(shape.q[0], min(shape.q[1], shape.q[2]))), (int3)RegionMin * scale);
+	shape.hi = min((int3)floor(max(shape.q[0], max(shape.q[1], shape.q[2]))), (int3)RegionMax * scale - 1);
+	if (any(shape.lo > shape.hi))
+		return 0;
 
 	// faces the surface looks out of; the vertex normals settle the winding, two-sided or unknown counts both ways
 	const bool bothSides = (instance.flags & 1u) != 0 || (mesh.flags & 2u) == 0;
@@ -203,25 +230,29 @@ void VoxelizeTriangle(uint tri, uint mode)
 		const float3 vn = RotateToWorld(instance, ReadNormal(mesh, i0) + ReadNormal(mesh, i1) + ReadNormal(mesh, i2));
 		n = dot(n, vn) < 0.0 ? -n : n;
 	}
-	uint front = 0;
+	shape.n = n;
+	shape.front = 0;
 	[unroll] for (uint a = 0; a < 3; ++a)
 	{
-		front |= (n[a] > kFrontSlope || (bothSides && n[a] < -kFrontSlope)) ? 1u << (a * 2) : 0u;
-		front |= (n[a] < -kFrontSlope || (bothSides && n[a] > kFrontSlope)) ? 1u << (a * 2 + 1) : 0u;
+		shape.front |= (n[a] > kFrontSlope || (bothSides && n[a] < -kFrontSlope)) ? 1u << (a * 2) : 0u;
+		shape.front |= (n[a] < -kFrontSlope || (bothSides && n[a] > kFrontSlope)) ? 1u << (a * 2 + 1) : 0u;
 	}
 
 	// the lighting shader tints the diffuse by the vertex colour (Lighting.hlsl, vertexColor)
 	float3 tint = 1.0;
-	if (mode == kModeTint && (instance.flags & 2u) != 0 && (mesh.flags & 4u) != 0) {
+	if (voxels && (instance.flags & 2u) != 0 && (mesh.flags & 4u) != 0)
 		tint = ColorManagement::SRGBToWorking((ReadColour(mesh, i0) + ReadColour(mesh, i1) + ReadColour(mesh, i2)) / 3.0);
-	}
+	shape.tint = (uint3)(clamp(tint, 0.0, 4.0) * kTintScale + 0.5);
+	shape.instanceKey = instance.surface + 1;
 
-	const float cellSize = mode == kModeMark ? kBrickSize : kVoxelSize;
-	const int scale = mode == kModeMark ? 1 : (int)kBrickVoxels;
-	Rasterize((p0 - GridOrigin) / cellSize, (p1 - GridOrigin) / cellSize, (p2 - GridOrigin) / cellSize, n, scale, mode, front, (uint3)(clamp(tint, 0.0, 4.0) * kTintScale + 0.5), InstanceBase + instanceIndex + 1);
+	const float3 an = abs(n);
+	shape.axis = an.x >= an.y && an.x >= an.z ? 0 : (an.y >= an.z ? 1 : 2);
+	gShapes[thread] = shape;
+	const uint3 size = shape.hi - shape.lo + 1;
+	return size[(shape.axis + 1) % 3] * size[(shape.axis + 2) % 3];
 }
 
-// the region's bricks in x, y, z order
+// The region's bricks in x, y, z order.
 uint RegionVolume()
 {
 	const uint3 dims = RegionMax - RegionMin;
@@ -234,79 +265,89 @@ uint3 RegionBrick(uint index)
 	return RegionMin + uint3(index % dims.x, (index / dims.x) % dims.y, index / (dims.x * dims.y));
 }
 
-[numthreads(64, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+// The thread's cell in the passes over all cells: on a region build only the region's; false for none.
+bool ThreadCell(uint id, out uint cell)
 {
-	const uint id = (gid.y * GroupsX + gid.x) * 64 + gi;
-	if (Stage == 0 || Stage == 3 || Stage == 4) {
-		if (id < TriangleCount) {
-			VoxelizeTriangle(id, Stage == 0 ? kModeMark : (Stage == 3 ? kModeFill : kModeTint));
-		}
+	cell = id;
+	if (RegionBuild == 0)
+		return id < CellCount;
+	const uint brick = id < RegionVolume() * kBrickCells ? BrickMap[RegionBrick(id / kBrickCells)] : 0;
+	cell = (brick - 1) * kBrickCells + id % kBrickCells;
+	return brick != 0;
+}
+
+void NumberBrick(uint id)
+{
+	if (id >= RegionVolume())
 		return;
-	}
-	// a region build's cells start over: their voxels, faces, tint sums and covering mesh
-	if (Stage == 6) {
-		if (id >= RegionVolume() * kBrickCells) {
-			return;
-		}
-		const uint brick = BrickMap[RegionBrick(id / kBrickCells)] & ~kBrickMarked;
-		if (brick == 0) {
-			return;
-		}
-		const uint local = id % kBrickCells;
-		const uint cell = (brick - 1) * kBrickCells + local;
-		CellInfo[cell] = 0;
-		CellInstance[cell] = 0;
-		[unroll] for (uint w = 0; w < 4; ++w)
-		{
-			TintSums[cell * kCellFaces + w] = 0;
-		}
-		if (local < kBrickWords) {
-			Occupancy[(brick - 1) * kBrickWords + local] = 0;
-		}
+	const uint3 b = RegionBrick(id);
+	const uint held = BrickMap[b];
+	if ((held & kBrickMarked) == 0)
 		return;
-	}
-	if (Stage == 5) {
-		uint cell = id;
-		if (RegionBuild != 0) {
-			if (id >= RegionVolume() * kBrickCells) {
-				return;
-			}
-			const uint brick = BrickMap[RegionBrick(id / kBrickCells)];
-			if (brick == 0) {
-				return;
-			}
-			cell = (brick - 1) * kBrickCells + id % kBrickCells;
-		} else if (id >= CellCount) {
-			return;
-		}
-		const uint count = TintSums[cell * kCellFaces + 3];
-		const float3 sum = float3(TintSums[cell * kCellFaces], TintSums[cell * kCellFaces + 1], TintSums[cell * kCellFaces + 2]);
-		CellTint[cell] = PackRadiance(count != 0 ? sum / (count * kTintScale) : 1.0);
-		return;
-	}
-	if (Stage == 1) {
-		if (id >= RegionVolume()) {
-			return;
-		}
-		const uint3 b = RegionBrick(id);
-		const uint held = BrickMap[b];
-		if ((held & kBrickMarked) == 0) {
-			return;
-		}
-		// a brick a region build touches again keeps its slot
-		if (held != kBrickMarked) {
-			BrickMap[b] = held & ~kBrickMarked;
-			return;
-		}
-		uint slot;
-		Args.InterlockedAdd(0, 1, slot);
-		BrickMap[b] = slot < BrickCap ? slot + 1 : 0;
-		if (slot < BrickCap) {
+	// a brick a region build touches again keeps its slot
+	uint slot = (held & ~kBrickMarked) - 1;
+	if (held == kBrickMarked) {
+		int free;
+		InterlockedAdd(FreeBricks[0], -1, free);
+		if (free > 0)
+			slot = FreeBricks[free];
+		else
+			Args.InterlockedAdd(0, 1, slot);
+		if (slot < BrickCap)
 			BrickCoords[slot] = PackBrick(b);
-		}
-		return;
 	}
-	if (id == 0) {
-		Args.Store3(0, uint3(min(Args.Load(0), BrickCap), 1, 1));
+	BrickMap[b] = slot < BrickCap ? slot + 1 : 0;
+}
+
+void ClearCell(uint cell)
+{
+	CellInfo[cell] = 0;
+	CellInstance[cell] = 0;
+	[unroll] for (uint w = 0; w < 4; ++w)
+		TintSums[cell * kCellFaces + w] = 0;
+}
+
+void ResolveTint(uint cell)
+{
+	const uint count = TintSums[cell * kCellFaces + 3];
+	const float3 sum = float3(TintSums[cell * kCellFaces], TintSums[cell * kCellFaces + 1], TintSums[cell * kCellFaces + 2]);
+	CellTint[cell] = PackRadiance(count != 0 ? sum / (count * kTintScale) : 1.0);
+}
+
+[numthreads(kGroupThreads, 1, 1)] void main(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+	const uint id = (gid.y * GroupsX + gid.x) * kGroupThreads + gi;
+	if (Stage == kStageCount || Stage == kStageMark || Stage == kStageFill) {
+		gColumns[gi] = id < TriangleCount ? SetUpTriangle(id, gi) : 0;
+		GroupMemoryBarrierWithGroupSync();
+		if (gi == 0) {
+			[loop] for (uint i = 1; i < kGroupThreads; ++i)
+				gColumns[i] += gColumns[i - 1];
+		}
+		GroupMemoryBarrierWithGroupSync();
+		uint shape = 0;
+		[loop] for (uint column = gi; column < gColumns[kGroupThreads - 1]; column += kGroupThreads)
+		{
+			[loop] while (gColumns[shape] <= column)
+			{
+				++shape;
+			}
+			DrawColumn(gShapes[shape], column - (shape > 0 ? gColumns[shape - 1] : 0));
+		}
+	} else if (Stage == kStageNumber) {
+		NumberBrick(id);
+	} else if (Stage == kStageArgs) {
+		if (id == 0) {
+			Args.Store3(0, uint3(min(Args.Load(0), BrickCap), 1, 1));
+			// taking a slot counts down past an empty list too
+			FreeBricks[0] = max((int)FreeBricks[0], 0);
+		}
+	} else {
+		uint cell;
+		if (ThreadCell(id, cell)) {
+			if (Stage == kStageRegionClear)
+				ClearCell(cell);
+			else
+				ResolveTint(cell);
+		}
 	}
 }

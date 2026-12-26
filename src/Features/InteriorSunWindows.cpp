@@ -203,15 +203,19 @@ namespace
 		return AssetPath(model ? model->GetModel() : nullptr, "meshes/");
 	}
 
+	bool DrawsGlowingWindow(const RE::BSRenderPass* pass)
+	{
+		if (!pass || !ExternalEmittance::UsesOwnEmit(*pass) || !pass->shaderProperty->material || windows.masks.empty())
+			return false;
+		RE::NiSourceTexture* diffuse{};
+		const auto* rule = FindWindowTexture(pass->shaderProperty->material, diffuse);
+		return rule && ((!rule->whitelist && rule->blacklist.empty()) || rule->Matches(MeshPath(pass->geometry->GetUserData())));
+	}
+
 	float WindowGlowMultiplier(const RE::BSRenderPass* pass)
 	{
 		const auto& sun = globals::features::interiorSun;
-		if (!sun.loaded || sun.settings.WindowGlowMultiplier == 1.0f || !globals::game::tes || !globals::game::tes->interiorCell ||
-			!pass || !ExternalEmittance::UsesOwnEmit(*pass) || !pass->shaderProperty->material || windows.masks.empty())
-			return 1.0f;
-		RE::NiSourceTexture* diffuse{};
-		const auto* rule = FindWindowTexture(pass->shaderProperty->material, diffuse);
-		if (!rule || ((rule->whitelist || !rule->blacklist.empty()) && !rule->Matches(MeshPath(pass->geometry->GetUserData()))))
+		if (!sun.loaded || sun.settings.WindowGlowMultiplier == 1.0f || !globals::game::tes || !globals::game::tes->interiorCell || !DrawsGlowingWindow(pass))
 			return 1.0f;
 		return sun.settings.WindowGlowMultiplier;
 	}
@@ -242,8 +246,10 @@ namespace
 		std::vector<InteriorSunOpenings::ShellShape> shell;
 		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
-		if (windows.cell != cell)
+		if (windows.cell != cell) {
 			windows.references.clear();
+			windows.detectionFailed = false;
+		}
 		cell->ForEachReference([&](RE::TESObjectREFR* ref) {
 			auto root = ref->Get3D();
 			if (!root || ref->IsDisabled())
@@ -856,6 +862,14 @@ void InteriorSun::PostShadowMaps()
 	BindReceivers(entries);
 }
 
+bool InteriorSun::IsGlowingWindow(RE::BSShaderProperty& property, RE::BSGeometry* geometry) const
+{
+	RE::BSRenderPass pass{};
+	pass.shaderProperty = &property;
+	pass.geometry = geometry;
+	return loaded && DrawsGlowingWindow(&pass);
+}
+
 void InteriorSun::SetVolumetricWindowEntries(const bool bind) const
 {
 	if (!windows.receiverBound)
@@ -865,6 +879,14 @@ void InteriorSun::SetVolumetricWindowEntries(const bool bind) const
 		const auto& cascade = windows.cascades[i];
 		ID3D11ShaderResourceView* entry = bind && cascade.written ? cascade.srv.get() : nullptr;
 		globals::d3d::context->CSSetShaderResources(kReceiverSlots[i], 1, &entry);
+	}
+}
+
+void InteriorSun::GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) const
+{
+	static_assert(kCascadeCount == 3);
+	for (size_t i = 0; i < kCascadeCount; ++i) {
+		entries[i] = windows.receiverBound && windows.cascades[i].written ? windows.cascades[i].srv.get() : nullptr;
 	}
 }
 

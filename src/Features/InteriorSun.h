@@ -163,12 +163,16 @@ public:
 	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Volumetric multiplier for the current cell, applied to vanilla volumetric lighting and height-fog scattering. */
 	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
+	/** @brief Returns whether a mesh is a window pane whose glow the Window Glow Multiplier scales. */
+	bool IsGlowingWindow(RE::BSShaderProperty& property, RE::BSGeometry* geometry) const;
 	/** @brief Whether this feature's values replace the Effects 11 preset's GAMEVOLUMETRICRAYS settings and ray colour grading in the current cell. */
 	bool OverridesEffects11Volumetrics() const { return settings.OverrideEffects11Volumetrics && IsActiveInteriorSun(); }
 	/** @brief Scales the game's volumetric lighting after Sky::UpdateColors blends it for the frame. */
 	void OnSkyUpdateColors();
 	/** @brief Binds (or clears, when \p bind is false) this frame's window entry maps for the volumetric lighting generate pass. */
 	void SetVolumetricWindowEntries(bool bind) const;
+	/** @brief Fills \p entries with this frame's near, far and distant window entry maps, null where a cascade has none. */
+	void GetWindowEntries(ID3D11ShaderResourceView* (&entries)[3]) const;
 	/** @brief Notes that the weather update wrote the game's volumetric lighting. */
 	void OnSkyUpdateWeather(const RE::Sky* sky);
 	virtual bool IsCore() const override { return true; };

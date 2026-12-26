@@ -2,8 +2,9 @@
 
 #include "Features/Effects11.h"
 #include "Features/GrassOptimizations/GrassMeshLibrary.h"
+#include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
-#include "Features/RemoteControl/DevFlags.h"
+#include "Features/RadianceCascades/ComputePass.h"
 #include "Globals.h"
 #include "TruePBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
@@ -11,315 +12,254 @@
 
 namespace
 {
-	constexpr uint kStageMark = 0;
-	constexpr uint kStageCompact = 1;
-	constexpr uint kStageArgs = 2;
-	constexpr uint kStageFill = 3;
-	constexpr uint kStageTint = 4;
-	constexpr uint kStageTintResolve = 5;
-	constexpr uint kStageRegionClear = 6;
-	constexpr uint kStageTextureAverage = 0;
-	constexpr uint kStageCellAlbedo = 1;
-	constexpr uint kStageMipBrick = 0;
-	constexpr uint kStageMipBlock = 1;
-	constexpr uint kMaxGroupsX = 65535;
+	using PropertyFlag = RE::BSShaderProperty::EShaderPropertyFlag;
 
-	// a raw view over a gpu buffer the meshes are copied into
-	eastl::unique_ptr<Buffer> MakeRawBuffer(uint a_bytes, D3D11_SUBRESOURCE_DATA* a_init, const char* a_name)
+	constexpr uint kStageCount = 0;  // InteriorVoxelizeCS.hlsl
+	constexpr uint kStageMark = 1;
+	constexpr uint kStageNumber = 2;
+	constexpr uint kStageArgs = 3;
+	constexpr uint kStageFill = 4;
+	constexpr uint kStageTint = 5;
+	constexpr uint kStageRegionClear = 6;
+	constexpr uint kHitsCount = 1;  // InteriorGatherCS.hlsl
+	constexpr uint kHitsWrite = 2;
+	constexpr uint kUntintedGlow = 0x80000000u;  // InteriorLightCS.hlsl
+
+	constexpr uint kKeepFrames = 4;                                        // a light missing from the engine's list for fewer frames keeps its slot and its traced light
+	constexpr uint kDoorStillFrames = 2;                                   // a door is built again once it has not moved for this many
+	constexpr uint kSpreadRounds = 4;                                      // even, so the last one ends in the buffer the gather wrote
+	constexpr uint kMostBricks = InteriorVoxels::kMaxBricks / 32 * 31;     // of a grid that moves, the rest is for the bricks doors move into
+	constexpr uint kFrameGroups = 32768;                                   // a frame's light traces, past which the next light waits
+	constexpr float kShareSeconds = 0.5f;                                  // until a new grid carries all its light
+	constexpr float kCoverSlope = 4.0f;                                    // a grid smaller than the cell fades out over the last quarter of its reach
+	constexpr float kRetraceDistance = InteriorVoxels::kVoxelSize * 0.5f;  // a light that moved or grew less reaches the same voxels; flicker stays under it
+	constexpr float kSunRetraceCos = 0.99985f;                             // a degree
+	constexpr UINT kSunWindowSlots[3] = { 56, 57, 58 };                    // WindowShadow.hlsli
+	constexpr float kAlbedo = 0.2f;                                        // of a mesh whose texture cannot be read
+
+	constexpr UINT kBindRead = D3D11_BIND_SHADER_RESOURCE;
+	constexpr UINT kBindWrite = D3D11_BIND_UNORDERED_ACCESS;
+
+	/// A gpu buffer with the views its binds ask for: structured, or raw words for a stride of 0.
+	eastl::unique_ptr<Buffer> MakeBuffer(const char* a_name, uint a_stride, uint64_t a_count, UINT a_binds, UINT a_misc = 0, const void* a_data = nullptr)
 	{
+		const bool raw = a_stride == 0;
+		const uint64_t bytes = a_count * (raw ? sizeof(uint) : a_stride);
+		if (bytes > UINT_MAX)
+			DX::ThrowIfFailed(E_OUTOFMEMORY);
 		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = std::max(16u, (a_bytes + 15) & ~15u);
+		desc.ByteWidth = (UINT)bytes;
 		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-		auto buffer = eastl::make_unique<Buffer>(desc, a_init, a_name);
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-		srvDesc.BufferEx.NumElements = desc.ByteWidth / 4;
-		srvDesc.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-		buffer->CreateSRV(srvDesc);
+		desc.BindFlags = a_binds;
+		desc.MiscFlags = a_misc | (raw ? D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS : D3D11_RESOURCE_MISC_BUFFER_STRUCTURED);
+		desc.StructureByteStride = a_stride;
+		D3D11_SUBRESOURCE_DATA init{ a_data, 0, 0 };
+		auto buffer = eastl::make_unique<Buffer>(desc, a_data ? &init : nullptr, a_name);
+		const DXGI_FORMAT format = raw ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
+		if (a_binds & kBindRead) {
+			D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{ .Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX };
+			srvDesc.BufferEx = { 0, (UINT)a_count, raw ? (UINT)D3D11_BUFFEREX_SRV_FLAG_RAW : 0u };
+			buffer->CreateSRV(srvDesc);
+		}
+		if (a_binds & kBindWrite) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = format, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER };
+			uavDesc.Buffer = { 0, (UINT)a_count, raw ? (UINT)D3D11_BUFFER_UAV_FLAG_RAW : 0u };
+			buffer->CreateUAV(uavDesc);
+		}
 		return buffer;
 	}
 
 	template <class T>
-	eastl::unique_ptr<Buffer> MakeTable(const std::vector<T>& a_rows, const char* a_name, D3D11_USAGE a_usage = D3D11_USAGE_IMMUTABLE)
+	eastl::unique_ptr<Buffer> MakeTable(const std::vector<T>& a_rows, const char* a_name)
 	{
-		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = static_cast<UINT>(sizeof(T) * a_rows.size());
-		desc.Usage = a_usage;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = sizeof(T);
-		D3D11_SUBRESOURCE_DATA init{ a_rows.data(), 0, 0 };
-		auto buffer = eastl::make_unique<Buffer>(desc, &init, a_name);
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-		srvDesc.Buffer.NumElements = static_cast<UINT>(a_rows.size());
-		buffer->CreateSRV(srvDesc);
-		return buffer;
+		return MakeBuffer(a_name, sizeof(T), a_rows.size(), kBindRead, 0, a_rows.data());
 	}
 
-	// uav-only uints the debug counters go into, copied out to a staging buffer of the same stride
-	eastl::unique_ptr<Buffer> MakeCounters(uint a_count, const char* a_name)
+	/// A structured buffer the cpu writes from the start whenever its rows change.
+	template <class T>
+	eastl::unique_ptr<StructuredBuffer> MakeUpload(uint a_count, const char* a_name)
 	{
-		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = static_cast<UINT>(a_count * sizeof(uint));
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = sizeof(uint);
-		auto buffer = eastl::make_unique<Buffer>(desc, nullptr, a_name);
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = DXGI_FORMAT_UNKNOWN;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uavDesc.Buffer.NumElements = a_count;
-		buffer->CreateUAV(uavDesc);
-		return buffer;
-	}
-
-	// the recorded hits, raw words both ways
-	eastl::unique_ptr<Buffer> MakeHits(uint a_words)
-	{
-		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = std::max(a_words, 4u) * static_cast<UINT>(sizeof(uint));
-		desc.Usage = D3D11_USAGE_DEFAULT;
-		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-		auto buffer = eastl::make_unique<Buffer>(desc, nullptr, "RadianceCascades::VoxelHits");
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-		srvDesc.BufferEx.NumElements = desc.ByteWidth / 4;
-		srvDesc.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-		buffer->CreateSRV(srvDesc);
-		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-		uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
-		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-		uavDesc.Buffer.NumElements = desc.ByteWidth / 4;
-		uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-		buffer->CreateUAV(uavDesc);
-		return buffer;
-	}
-
-	eastl::unique_ptr<StructuredBuffer> MakeGpuBuffer(uint a_count, const char* a_name)
-	{
-		auto buffer = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<uint>((uint64_t)a_count, true, false), a_count, a_name);
+		auto buffer = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<T>((uint64_t)a_count, false, true), a_count, a_name);
 		buffer->CreateSRV();
-		buffer->CreateUAV();
 		return buffer;
+	}
+
+	/// The cpu's copy of a gpu buffer of the same size and stride.
+	void MakeStaging(winrt::com_ptr<ID3D11Buffer>& a_buffer, const D3D11_BUFFER_DESC& a_source, const char* a_name)
+	{
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = a_source.ByteWidth;
+		desc.Usage = D3D11_USAGE_STAGING;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		desc.MiscFlags = a_source.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		desc.StructureByteStride = a_source.StructureByteStride;
+		a_buffer = nullptr;
+		DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&desc, nullptr, a_buffer.put()));
+		Util::SetResourceName(a_buffer.get(), "%s", a_name);
+	}
+
+	/// The words of a staging copy, none while the gpu has yet to write it.
+	std::vector<uint> ReadStaging(ID3D11Buffer* a_staging)
+	{
+		auto context = globals::d3d::context;
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (FAILED(context->Map(a_staging, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)))
+			return {};
+		D3D11_BUFFER_DESC desc{};
+		a_staging->GetDesc(&desc);
+		const auto* words = static_cast<const uint*>(mapped.pData);
+		std::vector<uint> result(words, words + desc.ByteWidth / sizeof(uint));
+		context->Unmap(a_staging, 0);
+		return result;
+	}
+
+	template <class T>
+	void Clear(const T& a_resource)
+	{
+		constexpr uint zero[4] = {};
+		globals::d3d::context->ClearUnorderedAccessViewUint(a_resource.uav.get(), zero);
+	}
+
+	/// The squared distance from a point to a box, 0 inside it.
+	float DistanceSquared(const RE::NiPoint3& a_point, const RE::NiPoint3& a_min, const RE::NiPoint3& a_max)
+	{
+		float sum = 0.0f;
+		for (int a = 0; a < 3; ++a) {
+			const float beyond = std::max({ a_min[a] - a_point[a], 0.0f, a_point[a] - a_max[a] });
+			sum += beyond * beyond;
+		}
+		return sum;
 	}
 }
 
 void InteriorVoxels::SetupResources()
 {
 	voxelCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VoxelCB>(), "RadianceCascades::VoxelCB");
-	lights = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<LightLimitFix::LightData>((uint64_t)kMaxLights, false, true), kMaxLights, "RadianceCascades::VoxelLights");
-	lights->CreateSRV();
-	slotKeys = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<uint>((uint64_t)kMaxLights, false, true), kMaxLights, "RadianceCascades::VoxelSlotKeys");
-	slotKeys->CreateSRV();
-	cones = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<Cone>((uint64_t)kMaxLights, false, true), kMaxLights, "RadianceCascades::VoxelLightCones");
-	cones->CreateSRV();
-	jobs = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<Job>((uint64_t)kMaxLights, false, true), kMaxLights, "RadianceCascades::VoxelVisibilityJobs");
-	jobs->CreateSRV();
-	textureAlbedo = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<float4>((uint64_t)kMaxTextures, true, false), kMaxTextures, "RadianceCascades::VoxelTextureAlbedo");
-	textureAlbedo->CreateSRV();
-	textureAlbedo->CreateUAV();
-	hitWords = MakeCounters(1, "RadianceCascades::VoxelHitWords");
-
-	// brick count for the light pass's indirect dispatch
-	D3D11_BUFFER_DESC argsDesc{};
-	argsDesc.ByteWidth = 16;
-	argsDesc.Usage = D3D11_USAGE_DEFAULT;
-	argsDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-	argsDesc.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS | D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
-	args = eastl::make_unique<Buffer>(argsDesc, nullptr, "RadianceCascades::VoxelArgs");
-	D3D11_UNORDERED_ACCESS_VIEW_DESC argsUAV{};
-	argsUAV.Format = DXGI_FORMAT_R32_TYPELESS;
-	argsUAV.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-	argsUAV.Buffer.NumElements = 4;
-	argsUAV.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-	args->CreateUAV(argsUAV);
-
-	// the listed surface sides: gather groups, spread groups, then the count
-	D3D11_BUFFER_DESC listDesc = argsDesc;
-	listDesc.ByteWidth = 32;
-	listDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
-	listArgs = eastl::make_unique<Buffer>(listDesc, nullptr, "RadianceCascades::VoxelListArgs");
-	D3D11_UNORDERED_ACCESS_VIEW_DESC listUAV = argsUAV;
-	listUAV.Buffer.NumElements = 8;
-	listArgs->CreateUAV(listUAV);
-	D3D11_SHADER_RESOURCE_VIEW_DESC listSRV{};
-	listSRV.Format = DXGI_FORMAT_R32_TYPELESS;
-	listSRV.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-	listSRV.BufferEx.NumElements = 8;
-	listSRV.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-	listArgs->CreateSRV(listSRV);
-
-	statsFrame = MakeCounters(kStatCount, "RadianceCascades::VoxelStats");
-	statsTotal = MakeCounters(kStatTotals, "RadianceCascades::VoxelStatTotals");
-	D3D11_BUFFER_DESC stagingDesc{};
-	stagingDesc.ByteWidth = static_cast<UINT>((kStatCount + kStatTotals) * sizeof(uint));
-	stagingDesc.Usage = D3D11_USAGE_STAGING;
-	stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-	stagingDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-	stagingDesc.StructureByteStride = sizeof(uint);
-	for (auto& staging : statsStaging) {
-		DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&stagingDesc, nullptr, staging.put()));
-	}
-	stagingDesc.ByteWidth = sizeof(uint);
-	DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&stagingDesc, nullptr, hitStaging.put()));
-	Reset();
-}
-
-bool InteriorVoxels::EnsureCellBuffers()
-{
-	if (blockMip)
-		return true;
-	if (cellBuffersFailed)
-		return false;
-	try {
-		occupancy = MakeGpuBuffer(kBrickCap * kBrickWords, "RadianceCascades::VoxelOccupancy");
-		cellInfo = MakeGpuBuffer(kBrickCap * kBrickCells, "RadianceCascades::VoxelCellInfo");
-		radiance = MakeGpuBuffer(kBrickCap * kBrickCells * kCellFaces, "RadianceCascades::VoxelRadiance");
-		brickCoords = MakeGpuBuffer(kBrickCap, "RadianceCascades::VoxelBrickCoords");
-		brickLights = MakeGpuBuffer(kBrickCap * kBrickLights, "RadianceCascades::VoxelBrickLights");
-		cellVisibility = MakeGpuBuffer(kBrickCap * kBrickCells * kVisibilityWords, "RadianceCascades::VoxelCellVisibility");
-		cellInstance = MakeGpuBuffer(kBrickCap * kBrickCells, "RadianceCascades::VoxelCellInstance");
-		cellTint = MakeGpuBuffer(kBrickCap * kBrickCells, "RadianceCascades::VoxelCellTint");
-		cellAlbedo = MakeGpuBuffer(kBrickCap * kBrickCells, "RadianceCascades::VoxelCellAlbedo");
-		cellBounce = MakeGpuBuffer(kBrickCap * kBrickCells * 2, "RadianceCascades::VoxelCellBounce");  // kCellSides
-		cellSpread = MakeGpuBuffer(kBrickCap * kBrickCells * 2, "RadianceCascades::VoxelCellSpread");
-		sideList = MakeGpuBuffer(kBrickCap * kBrickCells, "RadianceCascades::VoxelSideList");
-		sideLinks = MakeGpuBuffer(kBrickCap * kBrickCells, "RadianceCascades::VoxelSideLinks");
-		hitSpans = eastl::make_unique<StructuredBuffer>(StructuredBufferDesc<uint64_t>((uint64_t)kBrickCap * kBrickCells, true, false), kBrickCap * kBrickCells, "RadianceCascades::VoxelHitSpans");
-		hitSpans->CreateSRV();
-		hitSpans->CreateUAV();
-		cellSun = MakeGpuBuffer(kBrickCap * kBrickCells, "RadianceCascades::VoxelCellSun");
-		brickMip = MakeGpuBuffer(kBrickCap * kMipWords, "RadianceCascades::VoxelBrickMip");
-		blockMip = MakeGpuBuffer(kMaxBlocks * kMipWords, "RadianceCascades::VoxelBlockMip");
-	} catch (const std::exception& e) {
-		logger::warn("[RadianceCascades] Interior voxel buffers could not be created ({}); the interior layer stays off for this cell.", e.what());
-		ReleaseCellBuffers();
-		cellBuffersFailed = true;
-		return false;
-	}
-	return true;
-}
-
-void InteriorVoxels::ReleaseCellBuffers()
-{
-	occupancy = nullptr;
-	cellInfo = nullptr;
-	radiance = nullptr;
-	brickCoords = nullptr;
-	brickLights = nullptr;
-	cellVisibility = nullptr;
-	cellInstance = nullptr;
-	cellTint = nullptr;
-	cellAlbedo = nullptr;
-	cellBounce = nullptr;
-	cellSpread = nullptr;
-	sideList = nullptr;
-	sideLinks = nullptr;
-	hitSpans = nullptr;
-	cellSun = nullptr;
-	brickMip = nullptr;
-	blockMip = nullptr;
-	brickMap = nullptr;
-	instanceEmit = nullptr;
-	instanceTexture = nullptr;
-}
-
-void InteriorVoxels::Release()
-{
-	if (!occupancy && !brickMap && !hits)
-		return;
-	ReleaseCellBuffers();
+	lights = MakeUpload<LightLimitFix::LightData>(kMaxLights, "RadianceCascades::VoxelLights");
+	slotKeys = MakeUpload<uint>(kMaxLights, "RadianceCascades::VoxelSlotKeys");
+	cones = MakeUpload<Cone>(kMaxLights, "RadianceCascades::VoxelLightCones");
+	jobs = MakeUpload<Job>(kMaxLights, "RadianceCascades::VoxelVisibilityJobs");
+	textureAlbedo = MakeBuffer("RadianceCascades::VoxelTextureAlbedo", sizeof(float4), kMaxTextures, kBindRead | kBindWrite);
+	brickCoords = MakeBuffer("RadianceCascades::VoxelBrickCoords", sizeof(uint), kMaxBricks, kBindRead | kBindWrite);
+	brickFree = MakeBuffer("RadianceCascades::VoxelFreeBricks", sizeof(uint), kMaxBricks + 1, kBindWrite);
+	brickArgs = MakeBuffer("RadianceCascades::VoxelBrickArgs", 0, 4, kBindWrite, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
+	sideArgs = MakeBuffer("RadianceCascades::VoxelSideArgs", 0, 4, kBindRead | kBindWrite, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS);
+	hitWords = MakeBuffer("RadianceCascades::VoxelHitWords", sizeof(uint), 1, kBindWrite);
+	statsFrame = MakeBuffer("RadianceCascades::VoxelStats", sizeof(uint), kStatCount, kBindWrite);
+	statsTotal = MakeBuffer("RadianceCascades::VoxelStatTotals", sizeof(uint), kStatTotals, kBindWrite);
+	MakeStaging(hitStaging, hitWords->desc, "RadianceCascades::VoxelHitWords Staging");
+	D3D11_BUFFER_DESC statsDesc = statsFrame->desc;
+	statsDesc.ByteWidth += statsTotal->desc.ByteWidth;
+	for (auto& staging : statsStaging)
+		MakeStaging(staging, statsDesc, "RadianceCascades::VoxelStats Staging");
+	statsPending = {};
 	Reset();
 }
 
 void InteriorVoxels::CompileShaders()
 {
-	voxelizeCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorVoxelizeCS.hlsl", {}, "cs_5_0")));
-	visibilityCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl", {}, "cs_5_0")));
-	lightCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorLightCS.hlsl", {}, "cs_5_0")));
-	albedoCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorAlbedoCS.hlsl", {}, "cs_5_0")));
-	mipCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorMipCS.hlsl", {}, "cs_5_0")));
-	gatherCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cs_5_0")));
-	spreadCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorFacesCS.hlsl", {}, "cs_5_0")));
-	collectCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cs_5_0", "collect")));
-	listArgsCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cs_5_0", "args")));
-	gatherListCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cs_5_0", "gatherList")));
-	spreadListCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorFacesCS.hlsl", {}, "cs_5_0", "spreadList")));
-	linksCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorFacesCS.hlsl", {}, "cs_5_0", "links")));
-	sunCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl", {}, "cs_5_0", "sun")));
-	recordHitsCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cs_5_0", "recordHits")));
-	gatherHitsCS.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cs_5_0", "gatherHits")));
+	voxelizeCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorVoxelizeCS.hlsl");
+	slideCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSlideCS.hlsl");
+	textureCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorAlbedoCS.hlsl", {}, "averageTexture");
+	albedoCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorAlbedoCS.hlsl", {}, "cells");
+	visibilityCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl");
+	sunCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorVisibilityCS.hlsl", {}, "sun");
+	lightCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorLightCS.hlsl");
+	mipCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorMipCS.hlsl");
+	collectCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "collect");
+	sideArgsCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "args");
+	linksCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSidesCS.hlsl", {}, "links");
+	conesCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "cones");
+	hitsCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorGatherCS.hlsl", {}, "hits");
+	spreadCS = CompileComputePass(L"Data\\Shaders\\RadianceCascades\\InteriorSpreadCS.hlsl");
 	Reset();
+}
+
+bool InteriorVoxels::ShadersReady() const
+{
+	return voxelizeCS && slideCS && textureCS && albedoCS && visibilityCS && sunCS && lightCS && mipCS && collectCS && sideArgsCS && linksCS && conesCS && hitsCS && spreadCS;
+}
+
+std::array<ID3D11ShaderResourceView*, 4> InteriorVoxels::CascadeSRVs() const
+{
+	return { grid.brickMap->srv.get(), grid.cellInfo->srv.get(), grid.radiance->srv.get(), grid.cellBounce->srv.get() };
 }
 
 void InteriorVoxels::Reset()
 {
-	builtCell = nullptr;
-	built = false;
-	warm = false;
-	sidesDirty = true;
-	hitStage = HitStage::kCount;
-	hits = nullptr;
-	cellBuffersFailed = false;
-	ForgetLights();
+	if (!gridCell)
+		return;
+	gridCell = nullptr;
+	gridStage = GridStage::kEmpty;
+	failed = false;
+	collected = {};
+	bitsStaging = nullptr;
+	grid = {};
+	placed.clear();
+	share = 0.0f;
+	cover = {};
+	for (uint i = 0; i < slotCount; ++i)
+		slots[i] = Slot{ .generation = slots[i].generation };
+	slotCount = 0;
+	slotOf.clear();
+	textureIndex.clear();
+	surfaceRows.clear();
+	instanceTextures.clear();
+	emits.clear();
 	pending.clear();
+	emitters.clear();
+	watchingDoors = false;
 	watched.clear();
 	doorBounds.clear();
 }
 
-// generations carry on, so a key from before never matches again
-void InteriorVoxels::ForgetLights()
+bool InteriorVoxels::Update(RE::TESObjectCELL* a_cell, bool a_follow)
 {
-	for (auto& slot : slots) {
-		slot.light = nullptr;
-		slot.data = {};
-		slot.key = 0;
-		slot.seen = false;
+	// the same cell loaded once more, as from a save, has its references placed anew
+	if (loadedCell.exchange(nullptr) == a_cell || gridCell != a_cell) {
+		Reset();
+		gridCell = a_cell;
 	}
-	slotOf.clear();
-}
+	if (!a_cell || failed)
+		return false;
 
-bool InteriorVoxels::Update(RE::TESObjectCELL* a_cell)
-{
-	warm = false;
-	if (built && builtCell == a_cell) {
-		CheckPendingTextures();
-		WatchDoors(a_cell);
-		return true;
+	ID3D11Buffer* cbs[] = { voxelCB->CB() };
+	globals::d3d::context->CSSetConstantBuffers(2, 1, cbs);
+	try {
+		if (gridStage == GridStage::kEmpty) {
+			// the engine sends TESCellFullyLoadedEvent as it sets this, once every reference's 3D is in
+			const auto* loaded = a_cell->GetRuntimeData().loadedData;
+			if (loaded && loaded->refsFullyLoaded)
+				StartGrid(a_cell);
+		} else if (gridStage == GridStage::kCounting) {
+			if (const auto bits = ReadStaging(bitsStaging.get()); !bits.empty())
+				FinishGrid(bits.data());
+		} else {
+			CheckPendingTextures();
+			WatchDoors(a_cell);
+			if (a_follow)
+				FollowCamera(a_cell);
+		}
+	} catch (const std::exception& e) {
+		logger::warn("[RadianceCascades] The interior voxel grid could not be built ({}); the interior layer stays off for this cell.", e.what());
+		Reset();
+		gridCell = a_cell;
+		failed = true;
 	}
-	built = false;
-	builtCell = a_cell;
-	// the engine sends TESCellFullyLoadedEvent as it sets this, once every reference's 3D is in
-	const auto* loaded = a_cell ? a_cell->GetRuntimeData().loadedData : nullptr;
-	if (!loaded || !loaded->refsFullyLoaded) {
+	if (gridStage != GridStage::kBuilt)
 		return false;
-	}
-	if (!EnsureCellBuffers()) {
-		return false;
-	}
-	Build(a_cell);
-	built = true;
-	warm = true;
+	share = std::min(share + *globals::game::deltaTime / kShareSeconds, 1.0f);
+	cover = window.Whole() ? Cover{ share, 0.0f } : Cover{ kCoverSlope * share, kCoverSlope / std::max(Reach(), 1.0f) };
 	return true;
 }
 
 bool InteriorVoxels::IsVoxelSource(RE::TESObjectREFR* a_ref)
 {
-	if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted()) {
+	if (!a_ref || a_ref->IsDisabled() || a_ref->IsDeleted())
 		return false;
-	}
 	const auto* base = a_ref->GetBaseObject();
-	if (!base) {
+	if (!base)
 		return false;
-	}
 	switch (base->GetFormType()) {
 	case RE::FormType::Static:
 	case RE::FormType::MovableStatic:
@@ -341,12 +281,10 @@ bool InteriorVoxels::IsVoxelSource(RE::TESObjectREFR* a_ref)
 bool InteriorVoxels::IsHidden(RE::NiAVObject* a_object, RE::NiAVObject* a_root)
 {
 	for (auto* object = a_object; object; object = object->parent) {
-		if (object->GetAppCulled()) {
+		if (object->GetAppCulled())
 			return true;
-		}
-		if (object == a_root) {
+		if (object == a_root)
 			break;
-		}
 	}
 	return false;
 }
@@ -356,30 +294,22 @@ RE::BSVisit::BSVisitControl InteriorVoxels::CollectGeometry(RE::BSGeometry* a_ge
 {
 	constexpr auto next = RE::BSVisit::BSVisitControl::kContinue;
 	const auto type = a_geometry->GetType().get();
-	if (type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kMultiIndexTriShape) {
+	if (type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kMultiIndexTriShape)
 		return next;
-	}
 	const auto& data = a_geometry->GetGeometryRuntimeData();
-	if (data.skinInstance || !data.rendererData || !data.rendererData->vertexBuffer || !data.rendererData->indexBuffer) {
+	if (data.skinInstance || !data.rendererData || !data.rendererData->vertexBuffer || !data.rendererData->indexBuffer)
 		return next;
-	}
 	auto* property = netimmerse_cast<RE::BSLightingShaderProperty*>(data.shaderProperty.get());
-	if (!property) {
+	if (!property || !property->material)
 		return next;
-	}
 	// alpha tested counts as solid, as in the engine's own shadow maps; only blended is skipped
-	if (auto* alpha = data.alphaProperty.get(); alpha && alpha->GetAlphaBlending()) {
+	const auto* alpha = data.alphaProperty.get();
+	if (alpha && alpha->GetAlphaBlending())
 		return next;
-	}
-	if (IsHidden(a_geometry, a_root)) {
+	if (IsHidden(a_geometry, a_root) || (a_collection.region && !InRegion(a_geometry->worldBound, a_collection)))
 		return next;
-	}
-	if (a_collection.region && !InRegion(a_geometry->worldBound, a_collection)) {
-		return next;
-	}
 
-	const void* key = data.rendererData;
-	auto [entry, added] = a_collection.meshIndex.try_emplace(key, static_cast<uint>(a_collection.meshes.size()));
+	auto [entry, added] = a_collection.meshIndex.try_emplace(data.rendererData, static_cast<uint>(a_collection.meshes.size()));
 	if (added) {
 		auto* vertexBuffer = reinterpret_cast<ID3D11Buffer*>(data.rendererData->vertexBuffer);
 		auto* indexBuffer = reinterpret_cast<ID3D11Buffer*>(data.rendererData->indexBuffer);
@@ -401,12 +331,10 @@ RE::BSVisit::BSVisitControl InteriorVoxels::CollectGeometry(RE::BSGeometry* a_ge
 		mesh.vertexOffset = a_collection.vertexBytes;
 		mesh.indexOffset = a_collection.indexBytes;
 		mesh.stride = stride;
-		if (desc.HasFlag(RE::BSGraphics::Vertex::VF_NORMAL)) {
+		if (desc.HasFlag(RE::BSGraphics::Vertex::VF_NORMAL))
 			mesh.flags |= 2u | (desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_NORMAL) << 8);
-		}
-		if (desc.HasFlag(RE::BSGraphics::Vertex::VF_COLORS)) {
+		if (desc.HasFlag(RE::BSGraphics::Vertex::VF_COLORS))
 			mesh.flags |= 4u | (desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_COLOR) << 16);
-		}
 		const uint vertexBytes = vertexCount * stride;
 		const uint indexBytes = triangleCount * 3 * static_cast<uint>(sizeof(uint16_t));
 		a_collection.sources.push_back({ vertexBuffer, indexBuffer, vertexBytes, indexBytes, triangleCount });
@@ -415,40 +343,35 @@ RE::BSVisit::BSVisitControl InteriorVoxels::CollectGeometry(RE::BSGeometry* a_ge
 		a_collection.indexBytes += (indexBytes + 15) & ~15u;
 	}
 
-	const uint meshIndex = entry->second;
+	Surface surface;
+	surface.property.reset(property);
+	// an alpha tested mesh lets light through where its texture is cut away
+	surface.alphaRef = alpha && alpha->GetAlphaTesting() ? alpha->alphaThreshold : 0u;
+	surface.pbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
+	surface.window = globals::features::interiorSun.IsGlowingWindow(*property, a_geometry);
+
 	const auto& world = a_geometry->world;
 	Instance instance{};
 	for (int r = 0; r < 3; ++r) {
-		for (int c = 0; c < 3; ++c) {
+		for (int c = 0; c < 3; ++c)
 			instance.rows[r][c] = world.rotate.entry[r][c] * world.scale;
-		}
+		instance.rows[r][3] = world.translate[r];
 	}
-	instance.rows[0][3] = world.translate.x;
-	instance.rows[1][3] = world.translate.y;
-	instance.rows[2][3] = world.translate.z;
-	instance.mesh = meshIndex;
+	instance.mesh = entry->second;
 	instance.triangleStart = a_collection.triangleCount;
+	instance.flags = property->flags.any(PropertyFlag::kTwoSided) ? 1u : 0u;
 	// true pbr keeps its base colour in the diffuse slot and ignores vertex colour (Lighting.hlsl, vertexColor)
-	const bool pbr = IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
-	instance.flags = property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided) ? 1u : 0u;
-	if (!pbr && property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexColors)) {
+	if (!surface.pbr && property->flags.any(PropertyFlag::kVertexColors))
 		instance.flags |= 2u;
-	}
+	a_collection.triangleCount += a_collection.sources[instance.mesh].triangleCount;
 	a_collection.instances.push_back(instance);
-	a_collection.properties.emplace_back(property);
-	a_collection.pbr.push_back(pbr ? 1 : 0);
-	// an alpha tested mesh lets light through where its texture is cut away
-	auto* alpha = data.alphaProperty.get();
-	a_collection.alphaRef.push_back(alpha && alpha->GetAlphaTesting() ? alpha->alphaThreshold : 0u);
-	a_collection.triangleCount += a_collection.sources[meshIndex].triangleCount;
+	a_collection.surfaces.push_back(std::move(surface));
 
 	const auto& bound = a_geometry->worldBound;
-	a_collection.boundsMin.x = std::min(a_collection.boundsMin.x, bound.center.x - bound.radius);
-	a_collection.boundsMin.y = std::min(a_collection.boundsMin.y, bound.center.y - bound.radius);
-	a_collection.boundsMin.z = std::min(a_collection.boundsMin.z, bound.center.z - bound.radius);
-	a_collection.boundsMax.x = std::max(a_collection.boundsMax.x, bound.center.x + bound.radius);
-	a_collection.boundsMax.y = std::max(a_collection.boundsMax.y, bound.center.y + bound.radius);
-	a_collection.boundsMax.z = std::max(a_collection.boundsMax.z, bound.center.z + bound.radius);
+	for (int a = 0; a < 3; ++a) {
+		a_collection.boundsMin[a] = std::min(a_collection.boundsMin[a], bound.center[a] - bound.radius);
+		a_collection.boundsMax[a] = std::max(a_collection.boundsMax[a], bound.center[a] + bound.radius);
+	}
 	return next;
 }
 
@@ -463,329 +386,368 @@ RE::BSContainer::ForEachResult InteriorVoxels::CollectReference(RE::TESObjectREF
 {
 	constexpr auto next = RE::BSContainer::ForEachResult::kContinue;
 	auto* root = IsVoxelSource(a_ref) ? a_ref->Get3D() : nullptr;
-	if (!root) {
+	if (!root || (a_collection.region && !InRegion(root->worldBound, a_collection)))
 		return next;
-	}
-	if (a_collection.region && !InRegion(root->worldBound, a_collection)) {
-		return next;
-	}
 	RE::BSVisit::TraverseScenegraphGeometries(root, [&a_collection, root](RE::BSGeometry* a_geometry) { return CollectGeometry(a_geometry, root, a_collection); });
-	// the forms that send open and close events: where each is now, so a rebuild clears where it was
+	const auto& bound = root->worldBound;
 	const auto type = a_ref->GetBaseObject()->GetFormType();
-	if (type == RE::FormType::Door || type == RE::FormType::Container) {
-		a_collection.doors.emplace_back(a_ref->GetHandle(), root->worldBound);
-	}
+	const bool opens = type == RE::FormType::Door || type == RE::FormType::Container;
+	// a leaf swings to within twice its bound
+	if (!a_collection.region)
+		a_collection.placed.push_back({ a_ref->GetFormID(), { bound.center, opens ? 2.0f * bound.radius : bound.radius } });
+	// the forms that send open and close events: where each is now, so a rebuild clears where it was
+	if (opens)
+		a_collection.doors.emplace_back(a_ref->GetHandle(), bound);
 	return next;
 }
 
-void InteriorVoxels::Dispatch(uint a_stage, uint a_groups)
+// each distinct mesh once; kit pieces share their renderer data
+void InteriorVoxels::Upload(Collection& a_collection)
 {
-	cb.Stage = a_stage;
-	cb.GroupsX = std::min(a_groups, kMaxGroupsX);
-	voxelCB->Update(cb);
-	globals::d3d::context->Dispatch(cb.GroupsX, (a_groups + kMaxGroupsX - 1) / kMaxGroupsX, 1);
+	a_collection.vertexData = MakeBuffer("RadianceCascades::VoxelVertices", 0, a_collection.vertexBytes / 4, kBindRead);
+	a_collection.indexData = MakeBuffer("RadianceCascades::VoxelIndices", 0, a_collection.indexBytes / 4, kBindRead);
+	auto context = globals::d3d::context;
+	for (size_t i = 0; i < a_collection.sources.size(); ++i) {
+		const auto& source = a_collection.sources[i];
+		const auto& mesh = a_collection.meshes[i];
+		const D3D11_BOX vertexBox{ 0, 0, 0, source.vertexBytes, 1, 1 };
+		context->CopySubresourceRegion(a_collection.vertexData->resource.get(), 0, mesh.vertexOffset, 0, 0, source.vertexBuffer, 0, &vertexBox);
+		const D3D11_BOX indexBox{ 0, 0, 0, source.indexBytes, 1, 1 };
+		context->CopySubresourceRegion(a_collection.indexData->resource.get(), 0, mesh.indexOffset, 0, 0, source.indexBuffer, 0, &indexBox);
+	}
+	a_collection.meshTable = MakeTable(a_collection.meshes, "RadianceCascades::VoxelMeshes");
+	a_collection.instanceTable = MakeTable(a_collection.instances, "RadianceCascades::VoxelInstances");
 }
 
-void InteriorVoxels::Build(RE::TESObjectCELL* a_cell)
+// one pass of the bound shader, in rows where the groups are too many for one
+void InteriorVoxels::Dispatch(uint a_stage, uint a_groups)
 {
-	Collection collection;
-	a_cell->ForEachReference([&collection](RE::TESObjectREFR* a_ref) { return CollectReference(a_ref, collection); });
-	watched.clear();
+	constexpr uint maxGroups = D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+	cb.Stage = a_stage;
+	cb.GroupsX = std::min(a_groups, maxGroups);
+	voxelCB->Update(cb);
+	globals::d3d::context->Dispatch(cb.GroupsX, ThreadGroups(a_groups, maxGroups), 1);
+}
+
+// the radiance buffer holds the vertex colour sums until the first relight overwrites every lit face
+void InteriorVoxels::Voxelize(const Collection& a_collection, std::initializer_list<uint> a_stages)
+{
+	auto srv = [](const auto& a_buffer) { return a_buffer ? a_buffer->srv.get() : nullptr; };
+	auto uav = [](const auto& a_buffer) { return a_buffer ? a_buffer->uav.get() : nullptr; };
+	const uint regionBricks = (cb.RegionMax[0] - cb.RegionMin[0]) * (cb.RegionMax[1] - cb.RegionMin[1]) * (cb.RegionMax[2] - cb.RegionMin[2]);
+	cb.InstanceCount = static_cast<uint>(a_collection.instances.size());
+	cb.TriangleCount = a_collection.triangleCount;
+	ComputePass pass(voxelizeCS.get(), { srv(a_collection.vertexData), srv(a_collection.indexData), srv(a_collection.meshTable), srv(a_collection.instanceTable) },
+		{ uav(grid.brickMap), brickCoords->uav.get(), brickArgs->uav.get(), uav(grid.cellInfo), uav(grid.radiance), uav(grid.cellInstance), uav(grid.cellTint), brickFree->uav.get() });
+	for (const uint stage : a_stages) {
+		uint threads = cb.RegionBuild ? regionBricks * kBrickCells : cb.CellCount;
+		if (stage == kStageCount || stage == kStageMark || stage == kStageFill)
+			threads = a_collection.triangleCount;
+		else if (stage == kStageNumber)
+			threads = regionBricks;
+		else if (stage == kStageArgs)
+			threads = 1;
+		Dispatch(stage, ThreadGroups(threads, 64));
+	}
+}
+
+void InteriorVoxels::StartGrid(RE::TESObjectCELL* a_cell)
+{
 	{
 		std::scoped_lock lock(doorLock);
 		doorEvents.clear();
 	}
-	doorBounds.clear();
-	for (const auto& [handle, bound] : collection.doors) {
+	watchingDoors = true;
+	a_cell->ForEachReference([this](RE::TESObjectREFR* a_ref) { return CollectReference(a_ref, collected); });
+	for (const auto& [handle, bound] : collected.doors)
 		doorBounds[handle.native_handle()] = bound;
+	if (collected.instances.empty()) {
+		failed = true;
+		return;
 	}
+	meshTotal = static_cast<uint>(collected.instances.size());
+	triangleTotal = collected.triangleCount;
+	TakeSurfaces(collected);
+	Upload(collected);
+	CountBricks();
+	gridStage = GridStage::kCounting;
+}
 
-	auto context = globals::d3d::context;
-	const uint zero[4] = { 0, 0, 0, 0 };
-	context->ClearUnorderedAccessViewUint(occupancy->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(cellInfo->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(args->uav.get(), zero);
-	context->ClearUnorderedAccessViewUint(brickLights->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(cellVisibility->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(cellSun->UAV(), zero);
-	sidesDirty = true;
-	sunDirty = true;
-	context->ClearUnorderedAccessViewUint(radiance->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(cellInstance->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(cellAlbedo->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(cellBounce->UAV(), zero);
-	context->ClearUnorderedAccessViewUint(statsTotal->uav.get(), zero);
-	ForgetLights();
-	pending.clear();
-	textureIndex.clear();
-	instanceTexture = nullptr;
-	instanceEmit = nullptr;
-
-	// the grid snaps to whole bricks around everything collected, at most kMaxBricksPerAxis per axis about its middle
-	int origin[3] = { 0, 0, 0 };
-	uint dims[3] = { 1, 1, 1 };
-	if (!collection.instances.empty()) {
-		const float lo[3] = { collection.boundsMin.x, collection.boundsMin.y, collection.boundsMin.z };
-		const float hi[3] = { collection.boundsMax.x, collection.boundsMax.y, collection.boundsMax.z };
-		for (int a = 0; a < 3; ++a) {
-			const int first = static_cast<int>(std::floor(lo[a] / kBrickSize));
-			const int last = static_cast<int>(std::floor(hi[a] / kBrickSize));
-			const int span = std::clamp(last - first + 1, 1, static_cast<int>(kMaxBricksPerAxis));
-			origin[a] = (first + last + 1) / 2 - span / 2;
-			dims[a] = static_cast<uint>(span);
-		}
-	}
+// a bit for every brick of the cell with a surface; the cpu picks the grid's place by them
+void InteriorVoxels::CountBricks()
+{
+	constexpr int longest = BrickWindow::kMaxCellBlocks * BrickWindow::kBlockBricks;
+	countedFrom = Camera();
+	countedAll = true;
+	uint words = 2;
 	for (int a = 0; a < 3; ++a) {
-		cb.GridOrigin[a] = origin[a] * kBrickSize;
-		cb.GridDims[a] = dims[a];
-		cb.BlockDims[a] = (dims[a] + kBlockBricks - 1) / kBlockBricks;
+		const int first = static_cast<int>(std::floor(collected.boundsMin[a] / kBrickSize));
+		const int count = std::max(static_cast<int>(std::floor(collected.boundsMax[a] / kBrickSize)) - first + 1, 1);
+		const int span = std::min(count, longest);
+		const int around = static_cast<int>(std::floor(countedFrom[a] / kBrickSize)) - span / 2;
+		countedAll &= span == count;
+		cellCorner[a] = std::clamp(around, first, first + count - span) * kBrickSize;
+		cellBlocks[a] = (span + BrickWindow::kBlockBricks - 1) / BrickWindow::kBlockBricks;
+		words *= cellBlocks[a];
+		cb.GridOrigin[a] = cellCorner[a];
+		cb.GridDims[a] = cellBlocks[a] * BrickWindow::kBlockBricks;
 		cb.RegionMin[a] = 0;
-		cb.RegionMax[a] = dims[a];
+		cb.RegionMax[a] = cb.GridDims[a];
 	}
 	cb.RegionBuild = 0;
-	cb.InstanceBase = 0;
-	instanceTextures.clear();
-	emits.clear();
-	cb.BrickCap = kBrickCap;
-	cb.Albedo = kAlbedo;
-	cb.CellCount = kBrickCap * kBrickCells;
+	grid.cellInfo = MakeBuffer("RadianceCascades::VoxelBrickBits", sizeof(uint), words, kBindWrite);
+	MakeStaging(bitsStaging, grid.cellInfo->desc, "RadianceCascades::VoxelBrickBits Staging");
+	Clear(*grid.cellInfo);
+	Voxelize(collected, { kStageCount });
+	globals::d3d::context->CopyResource(bitsStaging.get(), grid.cellInfo->resource.get());
+}
 
-	D3D11_TEXTURE3D_DESC mapDesc = {
-		.Width = dims[0],
-		.Height = dims[1],
-		.Depth = dims[2],
+void InteriorVoxels::FinishGrid(const uint* a_bits)
+{
+	window.Fit(cellBlocks, a_bits, kMaxBricks, kMostBricks);
+	window.Place(CameraBlocks());
+	PlaceGrid();
+	if (!window.Whole()) {
+		placed = std::move(collected.placed);
+		logger::info("[RadianceCascades] This interior is too large for one voxel grid; a grid of {} x {} x {} bricks follows the camera.", cb.GridDims[0], cb.GridDims[1], cb.GridDims[2]);
+	}
+	const uint bricks = window.Most();
+	cb.BrickCap = std::min(bricks + bricks / 4 + 64, kMaxBricks);  // room for the bricks doors move into
+	cb.CellCount = cb.BrickCap * kBrickCells;
+	auto make = [this](const char* a_name, uint a_wordsPerCell) { return MakeBuffer(a_name, sizeof(uint), (uint64_t)cb.CellCount * a_wordsPerCell, kBindRead | kBindWrite); };
+	grid.brickMap = MakeBrickMap();
+	grid.cellInfo = make("RadianceCascades::VoxelCellInfo", 1);
+	grid.cellInstance = make("RadianceCascades::VoxelCellInstance", 1);
+	grid.cellTint = make("RadianceCascades::VoxelCellTint", 1);
+	grid.cellAlbedo = make("RadianceCascades::VoxelCellAlbedo", 1);
+	grid.cellVisibility = make("RadianceCascades::VoxelCellVisibility", kVisibilityWords);
+	grid.cellSun = make("RadianceCascades::VoxelCellSun", 1);
+	grid.cellBounce = make("RadianceCascades::VoxelCellBounce", kCellSides);
+	grid.cellSpread = make("RadianceCascades::VoxelCellSpread", kCellSides);
+	grid.radiance = make("RadianceCascades::VoxelRadiance", kCellFaces);
+	grid.sides = make("RadianceCascades::VoxelSides", 1);
+	grid.links = make("RadianceCascades::VoxelSideLinks", 1);
+	grid.brickLights = MakeBuffer("RadianceCascades::VoxelBrickLights", sizeof(uint), cb.BrickCap * kBrickLights, kBindRead | kBindWrite);
+	grid.brickMip = MakeBuffer("RadianceCascades::VoxelBrickMip", sizeof(uint), cb.BrickCap * kMipWords, kBindRead | kBindWrite);
+	grid.hitSpans = MakeBuffer("RadianceCascades::VoxelHitSpans", 2 * sizeof(uint), cb.CellCount, kBindRead | kBindWrite);
+	for (const auto* buffer : { &grid.cellInfo, &grid.cellInstance, &grid.radiance, &grid.brickLights, &grid.cellVisibility, &grid.cellSun, &grid.cellBounce })
+		Clear(**buffer);
+	Clear(*brickArgs);
+	Clear(*brickFree);
+	Clear(*statsTotal);
+
+	Voxelize(collected, { kStageMark, kStageNumber, kStageArgs, kStageFill, kStageTint });
+	ResolveAlbedo();
+	collected = {};
+	bitsStaging = nullptr;
+	sidesDirty = true;
+	bothDue = true;
+	sunDirty = true;
+	gridStage = GridStage::kBuilt;
+}
+
+// the grid's corner and size from the window's, all of it to be built
+void InteriorVoxels::PlaceGrid()
+{
+	cb.CutSides = 0;
+	for (int a = 0; a < 3; ++a) {
+		cb.GridOrigin[a] = cellCorner[a] + window.First()[a] * kBlockSize;
+		cb.GridDims[a] = window.Size()[a] * BrickWindow::kBlockBricks;
+		cb.RegionMin[a] = 0;
+		cb.RegionMax[a] = cb.GridDims[a];
+		cb.CutSides |= ((window.CutBelow(a) ? 1u : 0u) | (window.CutAbove(a) ? 2u : 0u)) << (2 * a);
+	}
+}
+
+eastl::unique_ptr<Texture3D> InteriorVoxels::MakeBrickMap() const
+{
+	D3D11_TEXTURE3D_DESC desc = {
+		.Width = cb.GridDims[0],
+		.Height = cb.GridDims[1],
+		.Depth = cb.GridDims[2],
 		.MipLevels = 1,
 		.Format = DXGI_FORMAT_R32_UINT,
 		.Usage = D3D11_USAGE_DEFAULT,
 		.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
 	};
-	brickMap = eastl::make_unique<Texture3D>(mapDesc, "RadianceCascades::VoxelBrickMap");
-	brickMap->CreateSRV({ .Format = mapDesc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D, .Texture3D = { .MostDetailedMip = 0, .MipLevels = 1 } });
-	brickMap->CreateUAV({ .Format = mapDesc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D, .Texture3D = { .MipSlice = 0, .FirstWSlice = 0, .WSize = mapDesc.Depth } });
-	context->ClearUnorderedAccessViewUint(brickMap->uav.get(), zero);
-	if (collection.instances.empty()) {
-		voxelCB->Update(cb);
-		return;
-	}
-	Voxelize(collection);
+	auto map = eastl::make_unique<Texture3D>(desc, "RadianceCascades::VoxelBrickMap");
+	map->CreateSRV({ .Format = desc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D, .Texture3D = { .MostDetailedMip = 0, .MipLevels = 1 } });
+	map->CreateUAV({ .Format = desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D, .Texture3D = { .MipSlice = 0, .FirstWSlice = 0, .WSize = desc.Depth } });
+	Clear(*map);
+	return map;
 }
 
-// the collected triangles into the region's bricks (the whole grid on a full build), their textures and emit colours appended to the instance tables
-void InteriorVoxels::Voxelize(const Collection& a_collection)
+RE::NiPoint3 InteriorVoxels::Camera()
 {
-	auto context = globals::d3d::context;
-	cb.InstanceCount = static_cast<uint>(a_collection.instances.size());
-	cb.TriangleCount = a_collection.triangleCount;
-	const uint regionBricks = (cb.RegionMax[0] - cb.RegionMin[0]) * (cb.RegionMax[1] - cb.RegionMin[1]) * (cb.RegionMax[2] - cb.RegionMin[2]);
-	ID3D11UnorderedAccessView* uavs[] = { brickMap->uav.get(), occupancy->UAV(), cellInfo->UAV(), brickCoords->UAV(), args->uav.get(), radiance->UAV(), cellInstance->UAV(), cellTint->UAV() };
-	ID3D11Buffer* cbs[] = { voxelCB->CB() };
-	ID3D11ShaderResourceView* nullSRVs[4] = {};
-	ID3D11UnorderedAccessView* nullUAVs[8] = {};
-	context->CSSetConstantBuffers(2, 1, cbs);
-	context->CSSetShader(voxelizeCS.get(), nullptr, 0);
-	if (cb.RegionBuild != 0) {
-		context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
-		Dispatch(kStageRegionClear, regionBricks);
-		context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
-	}
-	if (a_collection.instances.empty()) {
-		return;
-	}
-
-	// each distinct mesh once; kit pieces share their renderer data
-	auto vertices = MakeRawBuffer(a_collection.vertexBytes, nullptr, "RadianceCascades::VoxelVertices");
-	auto indices = MakeRawBuffer(a_collection.indexBytes, nullptr, "RadianceCascades::VoxelIndices");
-	for (size_t i = 0; i < a_collection.sources.size(); ++i) {
-		const auto& source = a_collection.sources[i];
-		const auto& mesh = a_collection.meshes[i];
-		const D3D11_BOX vertexBox{ 0, 0, 0, source.vertexBytes, 1, 1 };
-		context->CopySubresourceRegion(vertices->resource.get(), 0, mesh.vertexOffset, 0, 0, source.vertexBuffer, 0, &vertexBox);
-		const D3D11_BOX indexBox{ 0, 0, 0, source.indexBytes, 1, 1 };
-		context->CopySubresourceRegion(indices->resource.get(), 0, mesh.indexOffset, 0, 0, source.indexBuffer, 0, &indexBox);
-	}
-	auto meshes = MakeTable(a_collection.meshes, "RadianceCascades::VoxelMeshes");
-	auto instances = MakeTable(a_collection.instances, "RadianceCascades::VoxelInstances");
-
-	ID3D11ShaderResourceView* srvs[] = { vertices->srv.get(), indices->srv.get(), meshes->srv.get(), instances->srv.get() };
-	// the radiance buffer holds the vertex colour sums until the first relight overwrites every lit face
-	context->CSSetShaderResources(0, 4, srvs);
-	context->CSSetUnorderedAccessViews(0, 8, uavs, nullptr);
-	const uint triangleGroups = (a_collection.triangleCount + 63) / 64;
-	Dispatch(kStageMark, triangleGroups);
-	Dispatch(kStageCompact, (regionBricks + 63) / 64);
-	Dispatch(kStageArgs, 1);
-	Dispatch(kStageFill, triangleGroups);
-	Dispatch(kStageTint, triangleGroups);
-	Dispatch(kStageTintResolve, cb.RegionBuild != 0 ? regionBricks : (cb.CellCount + 63) / 64);
-	context->CSSetShaderResources(0, 4, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
-
-	// each mesh's diffuse once; a mesh still on the placeholder is watched until its texture lands
-	for (size_t i = 0; i < a_collection.instances.size(); ++i) {
-		const auto* diffuse = DiffuseOf(a_collection.properties[i].get());
-		const bool pbr = a_collection.pbr[i] != 0;
-		const uint alphaRef = a_collection.alphaRef[i];
-		const uint instance = static_cast<uint>(instanceTextures.size());
-		instanceTextures.push_back(TextureIndex(diffuse, pbr, false, alphaRef));
-		if (!TextureReady(diffuse)) {
-			pending.push_back({ a_collection.properties[i], diffuse, instance, pbr, alphaRef });
-		}
-	}
-	instanceTexture = MakeTable(instanceTextures, "RadianceCascades::VoxelInstanceTexture", D3D11_USAGE_DEFAULT);
-	ResolveAlbedo();
-
-	// each mesh's emit colour as linear lighting uploads it (LightingGeometryUpload), times its glow map; true pbr's emissive is left out
-	auto& linearLighting = globals::features::linearLighting;
-	for (size_t i = 0; i < a_collection.instances.size(); ++i) {
-		auto& emit = emits.emplace_back();
-		emit.glow = kNoTexture;
-		auto* property = static_cast<RE::BSLightingShaderProperty*>(a_collection.properties[i].get());
-		if (a_collection.pbr[i] != 0 || !linearLighting.IsLinearLightingActive() || !property->emissiveColor) {
-			continue;
-		}
-		const auto color = linearLighting.SRGBToWorking(*property->emissiveColor) * (property->emissiveMult * linearLighting.settings.emitColorMult);
-		emit.color[0] = color.red;
-		emit.color[1] = color.green;
-		emit.color[2] = color.blue;
-		auto* material = property->material;
-		if (material && material->GetFeature() == RE::BSShaderMaterial::Feature::kGlowMap) {
-			emit.glow = TextureIndex(static_cast<RE::BSLightingShaderMaterialGlowmap*>(material)->glowTexture.get(), false, true);
-		}
-	}
-	instanceEmit = MakeTable(emits, "RadianceCascades::VoxelInstanceEmit");
+	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+	return { camera.x, camera.y, camera.z };
 }
 
-// the bricks a moved door covers, built again from what overlaps them now; the lights reaching them and the sun trace again
-void InteriorVoxels::RebuildRegion(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_min, const RE::NiPoint3& a_max)
+BrickWindow::Point InteriorVoxels::CameraBlocks() const
 {
-	const float lo[3] = { a_min.x, a_min.y, a_min.z };
-	const float hi[3] = { a_max.x, a_max.y, a_max.z };
-	int first[3] = { 0, 0, 0 };
-	int end[3] = { 0, 0, 0 };
+	const auto offset = Camera() - cellCorner;
+	return { offset.x / kBlockSize, offset.y / kBlockSize, offset.z / kBlockSize };
+}
+
+bool InteriorVoxels::CameraLeft() const
+{
+	constexpr float countedReach = kBlockSize * BrickWindow::kMaxCellBlocks / 4;
+	return window.Left(CameraBlocks()) || (!countedAll && Camera().GetDistance(countedFrom) > countedReach);
+}
+
+// a block at a time, each once the hits of the last are recorded; a jump to somewhere else in the cell begins again there
+void InteriorVoxels::FollowCamera(RE::TESObjectCELL* a_cell)
+{
+	if (CameraLeft()) {
+		Reset();
+		gridCell = a_cell;
+		return;
+	}
+	const bool settled = !sidesDirty && (hitStage == HitStage::kReady || hitStage == HitStage::kOff);
+	if (const auto step = window.Follow(CameraBlocks()); settled && step.axis >= 0)
+		Slide(a_cell, step);
+}
+
+// the bricks the grid leaves give their room to those it moves onto; the light of the others carries on
+void InteriorVoxels::Slide(RE::TESObjectCELL* a_cell, const BrickWindow::Step& a_step)
+{
+	constexpr uint block = BrickWindow::kBlockBricks;
+	const int axis = a_step.axis;
+	// the corner of the bricks that stay, before the move and after it
+	uint before[3] = {};
+	uint after[3] = {};
+	(a_step.up ? before : after)[axis] = block;
 	for (int a = 0; a < 3; ++a) {
-		const float gridEnd = cb.GridOrigin[a] + cb.GridDims[a] * kBrickSize;
-		if (hi[a] < cb.GridOrigin[a] || lo[a] >= gridEnd) {
+		cb.RegionMin[a] = before[a];
+		cb.RegionMax[a] = cb.GridDims[a] - after[a];
+	}
+	voxelCB->Update(cb);
+	ComputePass(slideCS.get(), { grid.brickMap->srv.get() },
+		{ brickCoords->uav.get(), brickFree->uav.get(), grid.cellInfo->uav.get(), grid.cellInstance->uav.get(), grid.radiance->uav.get(), grid.cellBounce->uav.get(), grid.brickLights->uav.get() })
+		.DispatchIndirect(*brickArgs);
+	if (grid.nextMap)
+		Clear(*grid.nextMap);
+	else
+		grid.nextMap = MakeBrickMap();
+	const D3D11_BOX staying{ cb.RegionMin[0], cb.RegionMin[1], cb.RegionMin[2], cb.RegionMax[0], cb.RegionMax[1], cb.RegionMax[2] };
+	globals::d3d::context->CopySubresourceRegion(grid.nextMap->resource.get(), 0, after[0], after[1], after[2], grid.brickMap->resource.get(), 0, &staying);
+	std::swap(grid.brickMap, grid.nextMap);
+
+	window.Move(a_step);
+	PlaceGrid();
+	(a_step.up ? cb.RegionMin[axis] : cb.RegionMax[axis]) = a_step.up ? cb.GridDims[axis] - block : block;
+	std::ranges::copy(cb.RegionMin, slabMin);
+	std::ranges::copy(cb.RegionMax, slabMax);
+	Collection collection = RegionCollection();
+	for (const auto& [id, bound] : placed) {
+		auto* ref = InRegion(bound, collection) ? RE::TESForm::LookupByID<RE::TESObjectREFR>(id) : nullptr;
+		if (ref && ref->GetParentCell() == a_cell)
+			CollectReference(ref, collection);
+	}
+	BuildRegion(collection, true);
+}
+
+// the bricks a moved door covers, built again from what overlaps them now
+void InteriorVoxels::RebuildDoor(RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_min, const RE::NiPoint3& a_max)
+{
+	for (int a = 0; a < 3; ++a) {
+		const int highest = static_cast<int>(cb.GridDims[a]) - 1;
+		const int lo = static_cast<int>(std::floor((a_min[a] - cb.GridOrigin[a]) / kBrickSize));
+		const int hi = static_cast<int>(std::floor((a_max[a] - cb.GridOrigin[a]) / kBrickSize));
+		if (hi < 0 || lo > highest)
 			return;
-		}
-		const int last = static_cast<int>(cb.GridDims[a]) - 1;
-		first[a] = std::clamp(static_cast<int>(std::floor((lo[a] - cb.GridOrigin[a]) / kBrickSize)), 0, last);
-		end[a] = std::clamp(static_cast<int>(std::floor((hi[a] - cb.GridOrigin[a]) / kBrickSize)), 0, last) + 1;
+		cb.RegionMin[a] = static_cast<uint>(std::max(lo, 0));
+		cb.RegionMax[a] = static_cast<uint>(std::min(hi, highest)) + 1;
 	}
-	float regionLo[3] = { 0.0f, 0.0f, 0.0f };
-	float regionHi[3] = { 0.0f, 0.0f, 0.0f };
-	for (int a = 0; a < 3; ++a) {
-		cb.RegionMin[a] = static_cast<uint>(first[a]);
-		cb.RegionMax[a] = static_cast<uint>(end[a]);
-		regionLo[a] = cb.GridOrigin[a] + first[a] * kBrickSize;
-		regionHi[a] = cb.GridOrigin[a] + end[a] * kBrickSize;
-	}
+	Collection collection = RegionCollection();
+	a_cell->ForEachReference([&collection](RE::TESObjectREFR* a_ref) { return CollectReference(a_ref, collection); });
+	BuildRegion(collection, false);
+	bothDue = true;
+}
+
+InteriorVoxels::Collection InteriorVoxels::RegionCollection() const
+{
 	Collection collection;
 	collection.region = true;
-	collection.regionMin = { regionLo[0], regionLo[1], regionLo[2] };
-	collection.regionMax = { regionHi[0], regionHi[1], regionHi[2] };
-	a_cell->ForEachReference([&collection](RE::TESObjectREFR* a_ref) { return CollectReference(a_ref, collection); });
-	for (const auto& [handle, bound] : collection.doors) {
-		doorBounds[handle.native_handle()] = bound;
-	}
-	cb.RegionBuild = 1;
-	cb.InstanceBase = static_cast<uint>(instanceTextures.size());
-	Voxelize(collection);
+	collection.regionMin = CornerOf(cb.RegionMin);
+	collection.regionMax = CornerOf(cb.RegionMax);
+	return collection;
+}
 
-	const RE::NiPoint3 boxLo = collection.regionMin;
-	const RE::NiPoint3 boxHi = collection.regionMax;
-	for (auto& slot : slots) {
-		if (slot.key == 0) {
+RE::NiPoint3 InteriorVoxels::CornerOf(const uint (&a_brick)[3]) const
+{
+	return { cb.GridOrigin[0] + a_brick[0] * kBrickSize, cb.GridOrigin[1] + a_brick[1] * kBrickSize, cb.GridOrigin[2] + a_brick[2] * kBrickSize };
+}
+
+float InteriorVoxels::DistanceSquaredToGrid(const RE::NiPoint3& a_point) const { return DistanceSquared(a_point, CornerOf({ 0, 0, 0 }), CornerOf(cb.GridDims)); }
+
+// fills the region's bricks, new ones or as they were; the lights reaching them and the sun trace again
+void InteriorVoxels::BuildRegion(Collection& a_collection, bool a_new)
+{
+	for (const auto& [handle, bound] : a_collection.doors)
+		doorBounds[handle.native_handle()] = bound;
+	cb.RegionBuild = 1;
+	if (!a_new)
+		Voxelize(a_collection, { kStageRegionClear });
+	if (!a_collection.instances.empty()) {
+		TakeSurfaces(a_collection);
+		Upload(a_collection);
+		Voxelize(a_collection, { kStageMark, kStageNumber, kStageArgs, kStageFill, kStageTint });
+		ResolveAlbedo();
+	}
+	cb.RegionBuild = 0;
+
+	for (uint i = 0; i < slotCount; ++i) {
+		auto& slot = slots[i];
+		// a light hidden since the last move lacks the bricks of that one too
+		slot.retracePending |= std::exchange(slot.slabPending, false);
+		const float away = DistanceSquared(slot.traced, a_collection.regionMin, a_collection.regionMax);
+		if (slot.key == 0 || away >= slot.tracedRadius * slot.tracedRadius)
 			continue;
-		}
-		const float dx = std::max({ boxLo.x - slot.traced.x, 0.0f, slot.traced.x - boxHi.x });
-		const float dy = std::max({ boxLo.y - slot.traced.y, 0.0f, slot.traced.y - boxHi.y });
-		const float dz = std::max({ boxLo.z - slot.traced.z, 0.0f, slot.traced.z - boxHi.z });
-		if (dx * dx + dy * dy + dz * dz < slot.tracedRadius * slot.tracedRadius) {
-			slot.retracePending = true;
-		}
+		// nothing new stands between the bricks that stayed and a light among them, and a light's own map sees past the grid
+		const bool among = away > 0.0f && DistanceSquaredToGrid(slot.traced) == 0.0f;
+		(a_new && (slot.mapTraced || among) ? slot.slabPending : slot.retracePending) = true;
 	}
 	sidesDirty = true;
 	sunDirty = true;
-
-	for (int a = 0; a < 3; ++a) {
-		cb.RegionMin[a] = 0;
-		cb.RegionMax[a] = cb.GridDims[a];
-	}
-	cb.RegionBuild = 0;
-	cb.InstanceBase = 0;
-	voxelCB->Update(cb);
 }
 
-void InteriorVoxels::RegisterEvents()
+// gives each mesh its row in the tables the cells name it by; one still on the placeholder is watched until its texture lands
+void InteriorVoxels::TakeSurfaces(Collection& a_collection)
 {
-	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
-		events->AddEventSink<RE::TESOpenCloseEvent>(this);
+	const size_t known = instanceTextures.size();
+	for (size_t i = 0; i < a_collection.surfaces.size(); ++i) {
+		const auto& surface = a_collection.surfaces[i];
+		const auto* diffuse = DiffuseOf(surface);
+		const uint texture = TextureIndex(diffuse, surface.pbr, false, surface.alphaRef);
+		const uint next = static_cast<uint>(instanceTextures.size());
+		uint& row = surfaceRows.try_emplace(surface.property.get(), next).first->second;
+		// another texture: a new mesh where the engine freed the last one's property
+		if (row != next && instanceTextures[row] != texture)
+			row = next;
+		a_collection.instances[i].surface = row;
+		if (row != next)
+			continue;
+		instanceTextures.push_back(texture);
+		if (!TextureReady(diffuse))
+			pending.push_back({ surface, diffuse, row });
+
+		emits.push_back(EmissionOf(surface));
+		const auto* property = static_cast<const RE::BSLightingShaderProperty*>(surface.property.get());
+		const auto* color = property->emissiveColor;
+		const bool glows = color && property->emissiveMult > 0.0f && std::max({ color->red, color->green, color->blue }) > 0.0f;
+		if (glows || property->flags.any(PropertyFlag::kExternalEmittance) || property->GetControllers())
+			emitters.push_back({ surface, row });
 	}
+	if (instanceTextures.size() == known)
+		return;
+	grid.instanceTexture = MakeTable(instanceTextures, "RadianceCascades::VoxelInstanceTexture");
+	grid.instanceEmit = MakeTable(emits, "RadianceCascades::VoxelInstanceEmit");
 }
 
-RE::BSEventNotifyControl InteriorVoxels::ProcessEvent(const RE::TESOpenCloseEvent* a_event, RE::BSTEventSource<RE::TESOpenCloseEvent>*)
+const RE::NiSourceTexture* InteriorVoxels::DiffuseOf(const Surface& a_surface)
 {
-	auto* ref = a_event ? a_event->ref.get() : nullptr;
-	if (ref) {
-		std::scoped_lock lock(doorLock);
-		doorEvents.push_back(ref->GetHandle());
-	}
-	return RE::BSEventNotifyControl::kContinue;
-}
-
-// nothing to do while no door has sent an event; a watched door costs a bound compare a frame until it settles
-void InteriorVoxels::WatchDoors(RE::TESObjectCELL* a_cell)
-{
-	{
-		std::scoped_lock lock(doorLock);
-		for (const auto& handle : doorEvents) {
-			const bool known = std::ranges::any_of(watched, [&handle](const DoorWatch& a_watch) { return a_watch.handle == handle; });
-			if (!known) {
-				watched.push_back({ handle });
-			}
-		}
-		doorEvents.clear();
-	}
-	for (auto it = watched.begin(); it != watched.end();) {
-		if (SettleDoor(a_cell, *it)) {
-			it = watched.erase(it);
-		} else {
-			++it;
-		}
-	}
-}
-
-// true once the door is gone or built again: its bound unchanged for kDoorStillFrames and the engine no longer opening or closing it (BGSOpenCloseForm::GetOpenState se 14180 / ae 14288)
-bool InteriorVoxels::SettleDoor(RE::TESObjectCELL* a_cell, DoorWatch& a_watch)
-{
-	const auto ref = a_watch.handle.get();
-	auto* root = ref ? ref->Get3D() : nullptr;
-	if (!root) {
-		return true;
-	}
-	const auto& bound = root->worldBound;
-	const bool moved = !(bound.center == a_watch.last.center) || bound.radius != a_watch.last.radius;
-	a_watch.last = bound;
-	a_watch.still = moved ? 0 : a_watch.still + 1;
-	const auto state = RE::BGSOpenCloseForm::GetOpenState(ref.get());
-	if (a_watch.still < kDoorStillFrames || state == RE::BGSOpenCloseForm::OPEN_STATE::kOpening || state == RE::BGSOpenCloseForm::OPEN_STATE::kClosing) {
-		return false;
-	}
-	auto lo = bound.center - bound.radius;
-	auto hi = bound.center + bound.radius;
-	if (const auto it = doorBounds.find(a_watch.handle.native_handle()); it != doorBounds.end()) {
-		const auto oldLo = it->second.center - it->second.radius;
-		const auto oldHi = it->second.center + it->second.radius;
-		lo = { std::min(lo.x, oldLo.x), std::min(lo.y, oldLo.y), std::min(lo.z, oldLo.z) };
-		hi = { std::max(hi.x, oldHi.x), std::max(hi.y, oldHi.y), std::max(hi.z, oldHi.z) };
-	}
-	RebuildRegion(a_cell, lo, hi);
-	return true;
-}
-
-const RE::NiSourceTexture* InteriorVoxels::DiffuseOf(RE::BSShaderProperty* a_property)
-{
-	auto* material = a_property ? static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material) : nullptr;
+	const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(a_surface.property->material);
 	return material ? material->diffuseTexture.get() : nullptr;
 }
 
@@ -799,93 +761,200 @@ bool InteriorVoxels::TextureReady(const RE::NiSourceTexture* a_texture)
 // a texture's colour, averaged once from its smallest mip; the placeholder counts too, it is what the game draws
 uint InteriorVoxels::TextureIndex(const RE::NiSourceTexture* a_texture, bool a_pbr, bool a_glow, uint a_alphaRef)
 {
-	if (!a_texture || !a_texture->rendererTexture || !a_texture->rendererTexture->resourceView) {
+	if (!a_texture || !a_texture->rendererTexture || !a_texture->rendererTexture->resourceView)
 		return kNoTexture;
-	}
-	const auto key = reinterpret_cast<std::uintptr_t>(a_texture) | (a_glow ? 1u : 0u) | (static_cast<std::uintptr_t>(a_alphaRef) << 56);
-	if (const auto it = textureIndex.find(key); it != textureIndex.end()) {
+	const uint flags = (a_pbr ? 1u : 0u) | (a_glow ? 2u : 0u);
+	const auto key = reinterpret_cast<std::uintptr_t>(a_texture) | flags | (static_cast<std::uintptr_t>(a_alphaRef) << 56);
+	if (const auto it = textureIndex.find(key); it != textureIndex.end())
 		return it->second;
-	}
-	if (textureIndex.size() >= kMaxTextures) {
-		return kNoTexture;
-	}
 	auto* view = REX::W32::AsReal(a_texture->rendererTexture->resourceView);
 	D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
 	view->GetDesc(&viewDesc);
-	if (viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
+	if (textureIndex.size() >= kMaxTextures || viewDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D)
 		return kNoTexture;
-	}
 	const uint index = static_cast<uint>(textureIndex.size());
 	textureIndex.emplace(key, index);
 
-	auto context = globals::d3d::context;
-	ID3D11ShaderResourceView* srvs[] = { view };
-	ID3D11UnorderedAccessView* uavs[] = { textureAlbedo->UAV() };
-	ID3D11Buffer* cbs[] = { voxelCB->CB() };
-	context->CSSetShaderResources(0, 1, srvs);
-	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-	context->CSSetConstantBuffers(2, 1, cbs);
-	context->CSSetShader(albedoCS.get(), nullptr, 0);
 	cb.TextureIndex = index;
-	cb.TextureFlags = (a_pbr ? 1u : 0u) | (a_glow ? 2u : 0u) | (a_alphaRef << 8);
-	Dispatch(kStageTextureAverage, 1);
-	ID3D11ShaderResourceView* nullSRVs[1] = {};
-	ID3D11UnorderedAccessView* nullUAVs[1] = {};
-	context->CSSetShaderResources(0, 1, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
+	cb.TextureFlags = flags | (a_alphaRef << 8);
+	ComputePass pass(textureCS.get(), { view }, { textureAlbedo->uav.get() });
+	Dispatch(0, 1);
 	return index;
+}
+
+// a mesh's emission as Lighting.hlsl has it now (emitColor); nothing while its glow map is not there
+InteriorVoxels::Emit InteriorVoxels::EmissionOf(const Surface& a_surface)
+{
+	const auto& property = *static_cast<const RE::BSLightingShaderProperty*>(a_surface.property.get());
+	const auto* material = property.material;
+	Emit emit{};
+	if (!property.emissiveColor || !material)
+		return emit;
+	if (a_surface.pbr || material->GetFeature() == RE::BSShaderMaterial::Feature::kGlowMap) {
+		const RE::NiSourceTexture* map = a_surface.pbr ? static_cast<const BSLightingShaderMaterialPBR*>(material)->emissiveTexture.get() : static_cast<const RE::BSLightingShaderMaterialGlowmap*>(material)->glowTexture.get();
+		if (a_surface.pbr && map == globals::game::graphicsState->GetRuntimeData().defaultTextureBlack.get())
+			return emit;
+		emit.glow = TextureIndex(map, a_surface.pbr, true);
+		if (emit.glow == kNoTexture)
+			return emit;
+		emit.glow |= a_surface.pbr ? kUntintedGlow : 0u;
+	}
+	const auto& linearLighting = globals::features::linearLighting;
+	auto color = linearLighting.IsLinearLightingActive() ? linearLighting.EmissiveToWorking(property) : *property.emissiveColor * property.emissiveMult;
+	color *= a_surface.window ? globals::features::interiorSun.settings.WindowGlowMultiplier : 1.0f;
+	emit.color[0] = color.red;
+	emit.color[1] = color.green;
+	emit.color[2] = color.blue;
+	return emit;
+}
+
+// windows follow the weather and the hour, animated glows their controllers
+void InteriorVoxels::RefreshEmission()
+{
+	uint first = UINT_MAX;
+	uint end = 0;
+	for (const auto& emitter : emitters) {
+		const Emit now = EmissionOf(emitter.surface);
+		if (now == emits[emitter.instance])
+			continue;
+		emits[emitter.instance] = now;
+		first = std::min(first, emitter.instance);
+		end = std::max(end, emitter.instance + 1);
+	}
+	if (first < end) {
+		const D3D11_BOX box{ first * (UINT)sizeof(Emit), 0, 0, end * (UINT)sizeof(Emit), 1, 1 };
+		globals::d3d::context->UpdateSubresource(grid.instanceEmit->resource.get(), 0, &box, &emits[first], 0, 0);
+	}
 }
 
 void InteriorVoxels::ResolveAlbedo()
 {
-	auto context = globals::d3d::context;
-	ID3D11ShaderResourceView* srvs[] = { nullptr, cellInstance->SRV(), cellTint->SRV(), instanceTexture ? instanceTexture->srv.get() : nullptr, textureAlbedo->SRV() };
-	ID3D11UnorderedAccessView* uavs[] = { nullptr, cellAlbedo->UAV(), cellInfo->UAV() };
-	ID3D11Buffer* cbs[] = { voxelCB->CB() };
-	context->CSSetShaderResources(0, 5, srvs);
-	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
-	context->CSSetConstantBuffers(2, 1, cbs);
-	context->CSSetShader(albedoCS.get(), nullptr, 0);
-	Dispatch(kStageCellAlbedo, (cb.CellCount + 63) / 64);
-	sidesDirty = true;  // a cutout's opening changes what cones hit
-	ID3D11ShaderResourceView* nullSRVs[5] = {};
-	ID3D11UnorderedAccessView* nullUAVs[3] = {};
-	context->CSSetShaderResources(0, 5, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 3, nullUAVs, nullptr);
+	ComputePass pass(albedoCS.get(), { nullptr, grid.cellInstance->srv.get(), grid.cellTint->srv.get(), grid.instanceTexture->srv.get(), textureAlbedo->srv.get() }, { nullptr, grid.cellAlbedo->uav.get(), grid.cellInfo->uav.get() });
+	Dispatch(0, ThreadGroups(cb.CellCount, 64));
 }
 
-// one pointer compare per waiting mesh a frame; only a landed texture costs a dispatch
 void InteriorVoxels::CheckPendingTextures()
 {
 	bool changed = false;
+	bool opened = false;
 	for (auto it = pending.begin(); it != pending.end();) {
-		const auto* diffuse = DiffuseOf(it->property.get());
+		const auto& surface = it->surface;
+		const auto* diffuse = DiffuseOf(surface);
 		const bool ready = TextureReady(diffuse);
-		if (!ready && diffuse == it->current) {
-			++it;
-			continue;
+		if (ready || diffuse != it->current) {
+			it->current = diffuse;
+			instanceTextures[it->instance] = TextureIndex(diffuse, surface.pbr, false, surface.alphaRef);
+			changed = true;
+			opened |= surface.alphaRef != 0;
 		}
-		it->current = diffuse;
-		instanceTextures[it->instance] = TextureIndex(diffuse, it->pbr, false, it->alphaRef);
-		changed = true;
-		if (ready) {
-			it = pending.erase(it);
-		} else {
-			++it;
-		}
+		it = ready ? pending.erase(it) : it + 1;
 	}
-	if (!changed || !instanceTexture) {
+	if (!changed)
 		return;
-	}
-	globals::d3d::context->UpdateSubresource(instanceTexture->resource.get(), 0, nullptr, instanceTextures.data(), 0, 0);
+	globals::d3d::context->UpdateSubresource(grid.instanceTexture->resource.get(), 0, nullptr, instanceTextures.data(), 0, 0);
 	ResolveAlbedo();
-	// a landed texture can open a cutout: every light and the sun trace again
-	retraceAll = true;
-	sunDirty = true;
+	// a cutout's texture says how much of it is open to the lights, the sun and the cones
+	for (uint i = 0; opened && i < slotCount; ++i)
+		slots[i].retracePending = true;
+	sunDirty |= opened;
+	sidesDirty |= opened;
+	bothDue |= opened;
+}
+
+void InteriorVoxels::RegisterEvents()
+{
+	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
+		events->AddEventSink<RE::TESOpenCloseEvent>(this);
+		events->AddEventSink<RE::TESCellFullyLoadedEvent>(this);
+	}
+}
+
+RE::BSEventNotifyControl InteriorVoxels::ProcessEvent(const RE::TESOpenCloseEvent* a_event, RE::BSTEventSource<RE::TESOpenCloseEvent>*)
+{
+	auto* ref = a_event ? a_event->ref.get() : nullptr;
+	if (ref && watchingDoors) {
+		std::scoped_lock lock(doorLock);
+		doorEvents.push_back(ref->GetHandle());
+	}
+	return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl InteriorVoxels::ProcessEvent(const RE::TESCellFullyLoadedEvent* a_event, RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*)
+{
+	if (a_event)
+		loadedCell = a_event->cell;
+	return RE::BSEventNotifyControl::kContinue;
+}
+
+// nothing to do while no door has sent an event; a watched door costs a bound compare a frame until it settles
+void InteriorVoxels::WatchDoors(RE::TESObjectCELL* a_cell)
+{
+	{
+		std::scoped_lock lock(doorLock);
+		for (const auto& handle : doorEvents) {
+			if (std::ranges::none_of(watched, [&handle](const DoorWatch& a_watch) { return a_watch.handle == handle; }))
+				watched.push_back({ handle });
+		}
+		doorEvents.clear();
+	}
+	for (auto it = watched.begin(); it != watched.end();)
+		it = SettleDoor(a_cell, *it) ? watched.erase(it) : it + 1;
+}
+
+// true once the door is gone or built again: its bound unchanged for kDoorStillFrames and the engine no longer opening or closing it (BGSOpenCloseForm::GetOpenState se 14180 / ae 14288)
+bool InteriorVoxels::SettleDoor(RE::TESObjectCELL* a_cell, DoorWatch& a_watch)
+{
+	const auto ref = a_watch.handle.get();
+	auto* root = ref ? ref->Get3D() : nullptr;
+	if (!root)
+		return true;
+	const auto& bound = root->worldBound;
+	const bool moved = !(bound.center == a_watch.last.center) || bound.radius != a_watch.last.radius;
+	a_watch.last = bound;
+	a_watch.still = moved ? 0 : a_watch.still + 1;
+	const auto state = RE::BGSOpenCloseForm::GetOpenState(ref.get());
+	if (a_watch.still < kDoorStillFrames || state == RE::BGSOpenCloseForm::OPEN_STATE::kOpening || state == RE::BGSOpenCloseForm::OPEN_STATE::kClosing)
+		return false;
+	auto lo = bound.center - bound.radius;
+	auto hi = bound.center + bound.radius;
+	if (const auto it = doorBounds.find(a_watch.handle.native_handle()); it != doorBounds.end()) {
+		const auto oldLo = it->second.center - it->second.radius;
+		const auto oldHi = it->second.center + it->second.radius;
+		lo = { std::min(lo.x, oldLo.x), std::min(lo.y, oldLo.y), std::min(lo.z, oldLo.z) };
+		hi = { std::max(hi.x, oldHi.x), std::max(hi.y, oldHi.y), std::max(hi.z, oldHi.z) };
+	}
+	RebuildDoor(a_cell, lo, hi);
+	return true;
+}
+
+// a light gone from the scene for kKeepFrames frees its slot; the brick entries it leaves behind stop matching the slot's key
+void InteriorVoxels::TakeLights()
+{
+	takenCount = hiddenCount = outsideCount = droppedCount = 0;
+	for (uint i = 0; i < slotCount; ++i)
+		slots[i].seen = false;
+	const auto& scene = globals::game::smState->shadowSceneNode[0]->GetRuntimeData();
+	for (const auto& light : scene.activeLights)
+		TakeLight(light.get(), false);
+	for (const auto& light : scene.activeShadowLights)
+		TakeLight(light.get(), true);
+
+	uint used = 0;
+	for (uint i = 0; i < slotCount; ++i) {
+		auto& slot = slots[i];
+		slot.missed = slot.seen ? 0 : slot.missed + 1;
+		if (slot.key != 0 && slot.missed > kKeepFrames) {
+			slotOf.erase(slot.light);
+			slot = Slot{ .generation = slot.generation };
+		}
+		if (slot.key != 0)
+			used = i + 1;
+	}
+	slotCount = used;
 }
 
 // every light in the cell, unlike llf's list: no distance dimming and no shadow-mask drop, so light off screen stays; llf's own hidden test
-void InteriorVoxels::TakeLight(RE::BSLight* a_light, bool a_shadow, std::vector<Job>& a_jobs, uint& a_groups)
+void InteriorVoxels::TakeLight(RE::BSLight* a_light, bool a_shadow)
 {
 	auto* niLight = a_light ? a_light->light.get() : nullptr;
 	if (!niLight || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden)) {
@@ -894,90 +963,105 @@ void InteriorVoxels::TakeLight(RE::BSLight* a_light, bool a_shadow, std::vector<
 	}
 	auto light = globals::features::lightLimitFix.ProcessLight(a_light, niLight);
 	const auto& p = niLight->world.translate;
-	const float dx = std::max({ cb.GridOrigin[0] - p.x, 0.0f, p.x - cb.GridOrigin[0] - cb.GridDims[0] * kBrickSize });
-	const float dy = std::max({ cb.GridOrigin[1] - p.y, 0.0f, p.y - cb.GridOrigin[1] - cb.GridDims[1] * kBrickSize });
-	const float dz = std::max({ cb.GridOrigin[2] - p.z, 0.0f, p.z - cb.GridOrigin[2] - cb.GridDims[2] * kBrickSize });
-	if (dx * dx + dy * dy + dz * dz >= light.radius * light.radius) {
+	if (DistanceSquaredToGrid(p) >= light.radius * light.radius) {
 		++outsideCount;
 		return;
 	}
 	auto& effects11 = globals::features::effects11;
-	if (effects11.enableEffect) {
+	if (effects11.enableEffect)
 		effects11.OverridePointLightColor(light.color);
-	}
 	light.positionWS.data = { p.x, p.y, p.z };
 
-	auto [entry, added] = slotOf.try_emplace(a_light, kMaxLights);
+	const auto [entry, added] = slotOf.try_emplace(a_light, kMaxLights);
 	if (added) {
 		uint index = 0;
-		while (index < kMaxLights && slots[index].key != 0) {
+		while (index < slotCount && slots[index].key != 0)
 			++index;
-		}
 		if (index == kMaxLights) {
 			slotOf.erase(entry);
 			++droppedCount;
 			return;
 		}
-		auto& fresh = slots[index];
-		fresh.light = a_light;
-		fresh.generation = (fresh.generation + 1) & ((1u << (32 - kSlotBits)) - 1);
-		fresh.key = (fresh.generation << kSlotBits) | (index + 1);
-		fresh.mapTraced = false;
-		fresh.retracePending = false;
-		fresh.missed = 0;
+		// the generation carries on, so a key from before never matches again
+		const uint generation = (slots[index].generation + 1) & ((1u << (32 - kSlotBits)) - 1);
+		slots[index] = Slot{ .light = a_light, .generation = generation, .key = (generation << kSlotBits) | (index + 1), .retracePending = true };
+		slotCount = std::max(slotCount, index + 1);
 		entry->second = index;
 	}
 	auto& slot = slots[entry->second];
-	if (slot.seen) {
+	if (slot.seen)
 		return;
-	}
 	slot.seen = true;
 	slot.shadow = a_shadow;
 	slot.data = light;
 	slot.mapSlice = kNoMap;
-	if (a_shadow) {
+	if (a_shadow)
 		TakeShadowMap(static_cast<RE::BSShadowLight*>(a_light), slot);
-	}
 	++takenCount;
-	// visibility is traced once per light and again only once it moves; shadow lights count as dynamic in the engine even when placed (se 0x21efb0 / ae 0x26ec50 / 1.7.104 0x274390)
+	// visibility is traced once per light and again only once it moves or reaches further; shadow lights count as dynamic in the engine even when placed (se 0x21efb0 / ae 0x26ec50 / 1.7.104 0x274390)
 	// a shadow light traces again once its map is first there, so the engine's own shadow test replaces the voxel walk
-	if (added || retraceAll || slot.retracePending || (slot.mapSlice != kNoMap && !slot.mapTraced) || p.GetDistance(slot.traced) > kRetraceDistance || std::abs(light.radius - slot.tracedRadius) > kRetraceDistance) {
-		// a light traced with its map never falls back to the voxel walk: it keeps its light until the map is drawn again
-		if (slot.mapTraced && slot.mapSlice == kNoMap) {
-			slot.retracePending = true;
-			return;
-		}
-		slot.retracePending = false;
-		slot.traced = p;
-		slot.mapTraced = slot.mapSlice != kNoMap;
-		slot.tracedRadius = light.radius;
-		slot.cone = {};
-		// spot shadow lights only; the camera takes the light's world rotation (BSShadowFrustumLight::UpdateCamera se 0x132d1d0 / ae 0x151ac50 / 1.7.104 0x1587bc0)
-		if (a_shadow && static_cast<RE::BSShadowLight*>(a_light)->GetIsFrustumLight()) {
-			const auto& frustum = static_cast<RE::BSShadowFrustumLight*>(a_light)->GetShadowFrustumLightRuntimeData();
-			const auto& r = niLight->world.rotate;
-			slot.cone = { { r.entry[0][0], r.entry[1][0], r.entry[2][0], frustum.falloff }, { r.entry[0][2], r.entry[1][2], r.entry[2][2], 1.0f / frustum.semiWidth }, { r.entry[0][1], r.entry[1][1], r.entry[2][1], 1.0f / frustum.semiHeight } };
-		}
-		conesDirty = true;
-		QueueJob(entry->second, a_jobs, a_groups);
+	slot.retracePending |= p.GetDistance(slot.traced) > kRetraceDistance || light.radius - slot.tracedRadius > kRetraceDistance || (slot.mapSlice != kNoMap && !slot.mapTraced);
+}
+
+// past a frame's share of traces the rest wait, and the first of them begins the next frame's
+std::vector<InteriorVoxels::Job> InteriorVoxels::QueueTraces(uint& a_groups)
+{
+	std::vector<Job> queued;
+	const uint from = traceFrom;
+	bool room = true;
+	for (uint i = 0; i < slotCount; ++i) {
+		const uint index = (from + i) % slotCount;
+		if (slots[index].seen && !TraceLight(index, queued, a_groups) && std::exchange(room, false))
+			traceFrom = index;
 	}
+	return queued;
+}
+
+// queues the trace a light is due; false where there is no room left for it
+bool InteriorVoxels::TraceLight(uint a_slot, std::vector<Job>& a_jobs, uint& a_groups)
+{
+	auto& slot = slots[a_slot];
+	// a light traced with its map never falls back to the voxel walk: it keeps its light until the map is drawn again
+	const bool mapped = slot.mapSlice != kNoMap;
+	const bool waits = slot.mapTraced && !mapped;
+	const bool due = slot.retracePending && !waits;
+	const bool now = due && a_groups < kFrameGroups;
+	// the bricks new to the grid wait for neither
+	if (std::exchange(slot.slabPending, false) && !now) {
+		QueueJob(a_slot, true, a_jobs, a_groups);
+		slot.retracePending |= waits;
+	}
+	if (!now)
+		return !due;
+	const auto& light = *slot.light->light;
+	slot.retracePending = false;
+	slot.traced = light.world.translate;
+	slot.tracedRadius = slot.data.radius;
+	slot.mapTraced = mapped;
+	slot.cone = {};
+	// spot shadow lights only; the camera takes the light's world rotation (BSShadowFrustumLight::UpdateCamera se 0x132d1d0 / ae 0x151ac50 / 1.7.104 0x1587bc0)
+	if (slot.shadow && static_cast<RE::BSShadowLight*>(slot.light)->GetIsFrustumLight()) {
+		const auto& frustum = static_cast<RE::BSShadowFrustumLight*>(slot.light)->GetShadowFrustumLightRuntimeData();
+		const auto& r = light.world.rotate;
+		slot.cone = { { r.entry[0][0], r.entry[1][0], r.entry[2][0], frustum.falloff }, { r.entry[0][2], r.entry[1][2], r.entry[2][2], 1.0f / frustum.semiWidth }, { r.entry[0][1], r.entry[1][1], r.entry[2][1], 1.0f / frustum.semiHeight } };
+	}
+	conesDirty = true;
+	QueueJob(a_slot, false, a_jobs, a_groups);
+	return true;
 }
 
 // a spot shadow light whose map the engine drew this frame: its slice and transform (BSShadowFrustumLight::Render se 0x132d040 / ae 0x151aac0 / 1.7.104 0x1587a30)
 void InteriorVoxels::TakeShadowMap(RE::BSShadowLight* a_light, Slot& a_slot) const
 {
 	auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
-	if (!a_light->GetIsFrustumLight() || !LightLimitFix::IsShadowMapRendered(shadowSceneNode, a_light)) {
+	if (!a_light->GetIsFrustumLight() || !LightLimitFix::IsShadowMapRendered(shadowSceneNode, a_light))
 		return;
-	}
 	auto& runtimeData = a_light->GetRuntimeData();
-	if (runtimeData.shadowmapDescriptors.empty()) {
+	if (runtimeData.shadowmapDescriptors.empty())
 		return;
-	}
 	const auto& descriptor = runtimeData.shadowmapDescriptors[0];
-	if (static_cast<uint>(descriptor.renderTarget) != static_cast<uint>(RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS) || descriptor.shadowmapIndex >= shadowSlices) {
+	if (static_cast<uint>(descriptor.renderTarget) != static_cast<uint>(RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS) || descriptor.shadowmapIndex >= shadowSlices)
 		return;
-	}
 	a_slot.mapSlice = descriptor.shadowmapIndex;
 	a_slot.mapBias = runtimeData.shadowBiasScale * LightLimitFix::LOCAL_SHADOW_DEPTH_BIAS;
 	a_slot.mapTransform = descriptor.lightTransform;
@@ -985,417 +1069,282 @@ void InteriorVoxels::TakeShadowMap(RE::BSShadowLight* a_light, Slot& a_slot) con
 
 bool InteriorVoxels::NeedsFullUpdate() const
 {
-	if (sidesDirty) {
+	if (bothDue)
 		return true;
-	}
-	for (const auto& light : globals::game::smState->shadowSceneNode[0]->GetRuntimeData().activeShadowLights) {
-		const auto entry = slotOf.find(light.get());
-		if (entry == slotOf.end()) {
-			continue;
-		}
-		const auto& slot = slots[entry->second];
-		if (slot.mapTraced && !slot.retracePending) {
-			continue;
-		}
+	const auto& scene = globals::game::smState->shadowSceneNode[0]->GetRuntimeData();
+	return std::ranges::any_of(scene.activeShadowLights, [this](const auto& a_light) {
+		const auto entry = slotOf.find(a_light.get());
+		if (entry == slotOf.end() || (slots[entry->second].mapTraced && !slots[entry->second].retracePending))
+			return false;
 		Slot drawn{};
-		TakeShadowMap(light.get(), drawn);
-		if (drawn.mapSlice != kNoMap) {
-			return true;
-		}
-	}
-	return false;
+		TakeShadowMap(a_light.get(), drawn);
+		return drawn.mapSlice != kNoMap;
+	});
 }
 
-// one group per brick in the box around the light's reach
-void InteriorVoxels::QueueJob(uint a_slot, std::vector<Job>& a_jobs, uint& a_groups) const
+// one group per brick in the box around the light's reach, or in the part of it the grid last moved onto
+void InteriorVoxels::QueueJob(uint a_slot, bool a_slab, std::vector<Job>& a_jobs, uint& a_groups) const
 {
 	const auto& slot = slots[a_slot];
-	const float centre[3] = { slot.traced.x, slot.traced.y, slot.traced.z };
-	uint first[3] = { 0, 0, 0 };
-	uint span[3] = { 1, 1, 1 };
+	uint first[3];
+	uint span[3];
 	for (int a = 0; a < 3; ++a) {
-		const int last = static_cast<int>(cb.GridDims[a]) - 1;
-		const int lo = std::clamp(static_cast<int>(std::floor((centre[a] - slot.tracedRadius - cb.GridOrigin[a]) / kBrickSize)), 0, last);
-		const int hi = std::clamp(static_cast<int>(std::floor((centre[a] + slot.tracedRadius - cb.GridOrigin[a]) / kBrickSize)), 0, last);
+		const int lowest = static_cast<int>(a_slab ? slabMin[a] : 0);
+		const int highest = static_cast<int>(a_slab ? slabMax[a] : cb.GridDims[a]) - 1;
+		const float centre = slot.traced[a] - cb.GridOrigin[a];
+		const int lo = std::clamp(static_cast<int>(std::floor((centre - slot.tracedRadius) / kBrickSize)), lowest, highest);
+		const int hi = std::clamp(static_cast<int>(std::floor((centre + slot.tracedRadius) / kBrickSize)), lowest, highest);
 		first[a] = static_cast<uint>(lo);
 		span[a] = static_cast<uint>(hi - lo + 1);
 	}
-	Job job{};
-	job.slot = a_slot;
-	job.key = slot.key;
-	job.groupStart = a_groups;
-	job.brickMin = first[0] | (first[1] << 8) | (first[2] << 16);
-	job.brickDims = span[0] | (span[1] << 8) | (span[2] << 16);
-	job.mapSlice = slot.mapSlice;
-	job.mapBias = slot.mapBias;
-	job.mapTransform = slot.mapTransform;
-	a_jobs.push_back(job);
+	a_jobs.push_back({
+		.slot = a_slot,
+		.key = slot.key,
+		.groupStart = a_groups,
+		.brickMin = first[0] | (first[1] << 8) | (first[2] << 16),
+		.brickDims = span[0] | (span[1] << 8) | (span[2] << 16),
+		.mapSlice = slot.mapSlice,
+		.mapBias = slot.mapBias,
+		.radius = slot.tracedRadius,
+		.mapTransform = slot.mapTransform,
+	});
 	a_groups += span[0] * span[1] * span[2];
+}
+
+void InteriorVoxels::UploadLights()
+{
+	cb.LightCount = slotCount;
+	if (slotCount == 0)
+		return;
+	std::vector<LightLimitFix::LightData> data(slotCount);
+	std::vector<uint> keys(slotCount);
+	for (uint i = 0; i < slotCount; ++i) {
+		data[i] = slots[i].data;
+		keys[i] = slots[i].key;
+	}
+	lights->UpdatePartial(data.data(), data.size() * sizeof(LightLimitFix::LightData));
+	slotKeys->UpdatePartial(keys.data(), keys.size() * sizeof(uint));
+	// cones only change when a light is new or moves
+	if (conesDirty) {
+		std::vector<Cone> coneData(slotCount);
+		for (uint i = 0; i < slotCount; ++i)
+			coneData[i] = slots[i].cone;
+		cones->UpdatePartial(coneData.data(), coneData.size() * sizeof(Cone));
+		conesDirty = false;
+	}
+}
+
+// Interior Sun's light at every surface side, traced again when it turns on, the grid changes or it has moved a degree
+void InteriorVoxels::TraceSun(bool a_on)
+{
+	const bool wasOn = cb.SunOn != 0;
+	cb.SunOn = a_on ? 1u : 0u;
+	if (!a_on)
+		return;
+	RE::NiPoint3 direction{};
+	auto* sunLight = globals::game::smState->shadowSceneNode[0]->GetRuntimeData().sunLight;
+	if (auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr) {
+		direction = -dirLight->GetWorldDirection();
+		direction.Unitize();
+	}
+	if (wasOn && !sunDirty && direction.Dot(sunTraced) >= kSunRetraceCos)
+		return;
+	sunTraced = direction;
+	sunDirty = false;
+	for (int a = 0; a < 3; ++a)
+		cb.SunDirection[a] = direction[a];
+	voxelCB->Update(cb);
+	ComputePass(sunCS.get(), { grid.brickMap->srv.get(), grid.cellInfo->srv.get(), grid.cellInstance->srv.get(), brickCoords->srv.get() }, { grid.cellSun->uav.get() }).DispatchIndirect(*brickArgs);
+}
+
+// Interior Sun's window maps with their cascades' transforms; a cascade without one maps every point to (-1, -1), outside the test
+void InteriorVoxels::FindSunWindows(ID3D11ShaderResourceView* (&a_maps)[3])
+{
+	cb.SunWindows = 0;
+	std::memset(cb.SunWindowRows, 0, sizeof(cb.SunWindowRows));
+	for (uint i = 0; i < 3; ++i) {
+		cb.SunWindowRows[i * 4 + 3][0] = -1.0f;
+		cb.SunWindowRows[i * 4 + 3][1] = -1.0f;
+	}
+	if (!cb.SunOn)
+		return;
+	globals::features::interiorSun.GetWindowEntries(a_maps);
+	auto* sunShadow = globals::game::smState->shadowSceneNode[0]->GetRuntimeData().sunShadowDirLight;
+	if (!sunShadow || !a_maps[0])
+		return;
+	const auto& descriptors = sunShadow->GetRuntimeData().shadowmapDescriptors;
+	const uint count = std::min({ static_cast<uint>(sunShadow->shadowMapCount), static_cast<uint>(descriptors.size()), 3u });
+	for (uint i = 0; i < count; ++i) {
+		static_assert(sizeof(descriptors[i].lightTransform) == sizeof(float) * 16);
+		std::memcpy(cb.SunWindowRows[i * 4], &descriptors[i].lightTransform, sizeof(float) * 16);
+		cb.SunWindows |= a_maps[i] ? 1u << i : 0u;
+	}
 }
 
 void InteriorVoxels::Relight(float a_multiBounce, bool a_sunOn)
 {
 	ReadStats();
-	const bool statsOn = statsWanted;
-	statsWanted = false;
-	takenCount = 0;
-	hiddenCount = 0;
-	outsideCount = 0;
-	droppedCount = 0;
-	for (auto& slot : slots) {
-		slot.seen = false;
-	}
-	std::vector<Job> queued;
-	uint groups = 0;
+	RefreshEmission();
+
 	// the engine's shadow maps are all drawn before the deferred passes this runs in
-	auto& shadowMaps = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
+	const auto& shadowMaps = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kSHADOWMAPS];
 	shadowSlices = 0;
 	if (shadowMaps.texture && shadowMaps.depthSRV) {
 		D3D11_TEXTURE2D_DESC shadowDesc{};
 		REX::W32::AsReal(shadowMaps.texture)->GetDesc(&shadowDesc);
 		shadowSlices = shadowDesc.ArraySize;
 	}
-	auto* shadowSceneNode = globals::game::smState->shadowSceneNode[0];
-	for (auto& light : shadowSceneNode->GetRuntimeData().activeLights) {
-		TakeLight(light.get(), false, queued, groups);
-	}
-	for (auto& light : shadowSceneNode->GetRuntimeData().activeShadowLights) {
-		TakeLight(light.get(), true, queued, groups);
-	}
-	retraceAll = false;
+	uint groups = 0;
+	TakeLights();
+	const auto queued = QueueTraces(groups);
+	UploadLights();
+	TraceSun(a_sunOn);
 
-	// lights gone from the scene free their slot; the brick entries they leave behind stop matching its key
-	uint count = 0;
-	for (uint i = 0; i < kMaxLights; ++i) {
-		auto& slot = slots[i];
-		if (slot.seen) {
-			slot.missed = 0;
-		} else if (slot.key != 0) {
-			++slot.missed;
-		}
-		if (slot.key != 0 && slot.missed > kKeepFrames) {
-			slotOf.erase(slot.light);
-			slot.light = nullptr;
-			slot.data = {};
-			slot.key = 0;
-		}
-		if (slot.key != 0) {
-			count = i + 1;
-		}
-	}
-	std::vector<LightLimitFix::LightData> data(count);
-	std::vector<uint> keys(count);
-	for (uint i = 0; i < count; ++i) {
-		data[i] = slots[i].data;
-		keys[i] = slots[i].key;
-	}
-
-	cb.LightCount = count;
-	cb.JobCount = static_cast<uint>(queued.size());
-	cb.GroupsX = std::min(groups, kMaxGroupsX);
-	cb.Warm = warm ? 1u : 0u;
-	cb.NoSpotCone = DEV_FLAG("tmp::noSpotCone") ? 1u : 0u;
-	cb.OldLeaks = DEV_FLAG("tmp::oldLeaks") ? 1u : 0u;
-	cb.VoxelDirect = DEV_FLAG("tmp::voxelDirect") ? 1u : 0u;
-	// Interior Sun's directional light, toward the sun as State's DirLightDirection; traced again when it turns on, moves a degree or the side normals change
-	const bool sunOn = a_sunOn;
-	RE::NiPoint3 sunDirection{};
-	if (sunOn) {
-		auto* sunLight = globals::game::smState->shadowSceneNode[0]->GetRuntimeData().sunLight;
-		auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr;
-		if (dirLight) {
-			sunDirection = -dirLight->GetWorldDirection();
-			sunDirection.Unitize();
-		}
-	}
-	if (sunOn && (sunDirty || !sunWasOn || sunOldLeaks != (cb.OldLeaks != 0) || sunDirection.Dot(sunTraced) < kSunRetraceCos)) {
-		sunTraced = sunDirection;
-		sunOldLeaks = cb.OldLeaks != 0;
-		sunDirty = false;
-		cb.SunDirection[0] = sunTraced.x;
-		cb.SunDirection[1] = sunTraced.y;
-		cb.SunDirection[2] = sunTraced.z;
-		voxelCB->Update(cb);
-		TraceSun();
-	}
-	sunWasOn = sunOn;
-	cb.SunOn = sunOn ? 1u : 0u;
-	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
-	cb.CameraPosition[0] = camera.x;
-	cb.CameraPosition[1] = camera.y;
-	cb.CameraPosition[2] = camera.z;
-	cb.BounceScale = a_multiBounce;
-	cb.Stats = statsOn ? 1u : 0u;
-	voxelCB->Update(cb);
-	if (count != 0) {
-		lights->UpdatePartial(data.data(), data.size() * sizeof(LightLimitFix::LightData));
-		slotKeys->UpdatePartial(keys.data(), keys.size() * sizeof(uint));
-	}
-	// cones only change when a light is new or moves
-	if (conesDirty && count != 0) {
-		std::vector<Cone> coneData(count);
-		for (uint i = 0; i < count; ++i) {
-			coneData[i] = slots[i].cone;
-		}
-		cones->UpdatePartial(coneData.data(), coneData.size() * sizeof(Cone));
-		conesDirty = false;
-	}
-
-	auto context = globals::d3d::context;
-	ID3D11Buffer* cbs[] = { voxelCB->CB() };
-	context->CSSetConstantBuffers(2, 1, cbs);
 	if (!queued.empty()) {
 		jobs->UpdatePartial(queued.data(), queued.size() * sizeof(Job));
-		ID3D11ShaderResourceView* srvs[] = { brickMap->srv.get(), occupancy->SRV(), cellInfo->SRV(), lights->SRV(), jobs->SRV(), slotKeys->SRV(), shadowSlices ? REX::W32::AsReal(shadowMaps.depthSRV) : nullptr, nullptr, cellInstance->SRV() };
-		ID3D11UnorderedAccessView* uavs[] = { brickLights->UAV(), cellVisibility->UAV(), statsTotal->uav.get() };
-		context->CSSetShaderResources(0, 9, srvs);
-		context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
-		context->CSSetShader(visibilityCS.get(), nullptr, 0);
-		context->Dispatch(cb.GroupsX, (groups + kMaxGroupsX - 1) / kMaxGroupsX, 1);
-		ID3D11ShaderResourceView* nullSRVs[9] = {};
-		ID3D11UnorderedAccessView* nullUAVs[3] = {};
-		context->CSSetShaderResources(0, 9, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 3, nullUAVs, nullptr);
+		cb.JobCount = static_cast<uint>(queued.size());
+		ComputePass pass(visibilityCS.get(),
+			{ grid.brickMap->srv.get(), grid.cellInfo->srv.get(), grid.cellInstance->srv.get(), nullptr, lights->SRV(), slotKeys->SRV(), jobs->SRV(), shadowSlices ? REX::W32::AsReal(shadowMaps.depthSRV) : nullptr },
+			{ grid.brickLights->uav.get(), grid.cellVisibility->uav.get(), statsTotal->uav.get() });
+		Dispatch(0, groups);
 	}
 
-	ID3D11ShaderResourceView* srvs[] = { brickCoords->SRV(), cellInfo->SRV(), lights->SRV(), slotKeys->SRV(), brickLights->SRV(), cellVisibility->SRV(), cellAlbedo->SRV(), cones->SRV(), cellBounce->SRV(), cellInstance->SRV(), instanceEmit ? instanceEmit->srv.get() : nullptr, textureAlbedo->SRV(), cellSun->SRV() };
-	const uint zero[4] = { 0, 0, 0, 0 };
-	if (statsOn) {
-		context->ClearUnorderedAccessViewUint(statsFrame->uav.get(), zero);
+	cb.BounceScale = a_multiBounce;
+	cb.Stats = std::exchange(statsWanted, false) ? 1u : 0u;
+	ID3D11ShaderResourceView* windowMaps[3] = {};
+	FindSunWindows(windowMaps);
+	voxelCB->Update(cb);
+	if (cb.Stats)
+		Clear(*statsFrame);
+	auto context = globals::d3d::context;
+	if (cb.SunWindows != 0)
+		context->CSSetShaderResources(kSunWindowSlots[0], ARRAYSIZE(windowMaps), windowMaps);
+	ComputePass(lightCS.get(),
+		{ brickCoords->srv.get(), grid.cellInfo->srv.get(), lights->SRV(), slotKeys->SRV(), grid.brickLights->srv.get(), grid.cellVisibility->srv.get(), grid.cellAlbedo->srv.get(), cones->SRV(), grid.cellBounce->srv.get(),
+			grid.cellInstance->srv.get(), grid.instanceEmit->srv.get(), textureAlbedo->srv.get(), grid.cellSun->srv.get() },
+		{ grid.radiance->uav.get(), cb.Stats ? statsFrame->uav.get() : nullptr })
+		.DispatchIndirect(*brickArgs);
+	if (cb.SunWindows != 0) {
+		static constexpr ID3D11ShaderResourceView* nullMaps[3] = {};
+		context->CSSetShaderResources(kSunWindowSlots[0], ARRAYSIZE(nullMaps), nullMaps);
 	}
-	ID3D11UnorderedAccessView* uavs[] = { radiance->UAV(), statsOn ? statsFrame->uav.get() : nullptr };
-	context->CSSetShaderResources(0, 13, srvs);
-	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
-	context->CSSetShader(lightCS.get(), nullptr, 0);
-	context->DispatchIndirect(args->resource.get(), 0);
-	ID3D11ShaderResourceView* nullSRVs[13] = {};
-	ID3D11UnorderedAccessView* nullUAVs[2] = {};
-	context->CSSetShaderResources(0, 13, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
-	if (statsOn) {
+	if (cb.Stats)
 		CopyStats();
-	}
 }
 
-// bricks then blocks from the cells just lit, then every surface cell's six cones through them
 void InteriorVoxels::Gather()
 {
-	auto context = globals::d3d::context;
-	ID3D11Buffer* cbs[] = { voxelCB->CB() };
-	context->CSSetConstantBuffers(2, 1, cbs);
-
-	ID3D11ShaderResourceView* mipSRVs[] = { cellInfo->SRV(), radiance->SRV(), brickMap->srv.get() };
-	ID3D11UnorderedAccessView* mipUAVs[] = { brickMip->UAV(), blockMip->UAV() };
-	context->CSSetShaderResources(0, 3, mipSRVs);
-	context->CSSetUnorderedAccessViews(0, 2, mipUAVs, nullptr);
-	context->CSSetShader(mipCS.get(), nullptr, 0);
-	cb.Stage = kStageMipBrick;
-	voxelCB->Update(cb);
-	context->DispatchIndirect(args->resource.get(), 0);
-	// the 512 blocks only for the dev flag's old cones
-	if (cb.OldLeaks) {
-		cb.Stage = kStageMipBlock;
-		voxelCB->Update(cb);
-		context->Dispatch(cb.BlockDims[0] * cb.BlockDims[1] * cb.BlockDims[2], 1, 1);
+	bothDue = false;
+	if (hitStage == HitStage::kCounted && !sidesDirty) {
+		MakeHits();
+		// what was gathered stands until there is room for the hits
+		if (hitStage == HitStage::kCounted)
+			return;
 	}
-	ID3D11ShaderResourceView* nullSRVs[6] = {};
-	ID3D11UnorderedAccessView* nullUAVs[2] = {};
-	context->CSSetShaderResources(0, 3, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
+	auto* coords = brickCoords->srv.get();
+	auto* info = grid.cellInfo->srv.get();
+	auto* map = grid.brickMap->srv.get();
+	auto* count = sideArgs->srv.get();
+	ComputePass(mipCS.get(), { info, grid.radiance->srv.get() }, { grid.brickMip->uav.get() }).DispatchIndirect(*brickArgs);
+	if (sidesDirty)
+		ListSides();
 
-	// recorded hits, or the cones themselves until they are; tmp::oldGather runs a thread per cell as before
-	const bool listed = !DEV_FLAG("tmp::oldGather");
-	if (listed) {
-		if (sidesDirty || sidesOldLeaks != (cb.OldLeaks != 0)) {
-			ListSides();
-		}
-		const bool recorded = hitStage == HitStage::kReady;
-		ID3D11ShaderResourceView* gatherSRVs[] = { brickCoords->SRV(), cellInfo->SRV(), radiance->SRV(), brickMap->srv.get(), brickMip->SRV(), blockMip->SRV(), listArgs->srv.get(), sideList->SRV(), recorded ? hits->srv.get() : nullptr, recorded ? hitSpans->SRV() : nullptr };
-		ID3D11UnorderedAccessView* gatherUAVs[] = { cellBounce->UAV() };
-		context->CSSetShaderResources(0, 10, gatherSRVs);
-		context->CSSetUnorderedAccessViews(0, 1, gatherUAVs, nullptr);
-		context->CSSetShader(recorded ? gatherHitsCS.get() : gatherListCS.get(), nullptr, 0);
-		context->DispatchIndirect(listArgs->resource.get(), recorded ? 12 : 0);
-		ID3D11ShaderResourceView* nullGatherSRVs[10] = {};
-		context->CSSetShaderResources(0, 10, nullGatherSRVs);
-		context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
-		if (!recorded && !cb.OldLeaks) {
-			RecordHits();
-		}
+	if (hitStage == HitStage::kReady) {
+		ComputePass(hitsCS.get(), { nullptr, nullptr, nullptr, count, grid.sides->srv.get(), grid.radiance->srv.get(), grid.brickMip->srv.get(), grid.hitSpans->srv.get(), grid.hits->srv.get() }, { grid.cellBounce->uav.get() }).DispatchIndirect(*sideArgs);
 	} else {
-		ID3D11ShaderResourceView* gatherSRVs[] = { brickCoords->SRV(), cellInfo->SRV(), radiance->SRV(), brickMap->srv.get(), brickMip->SRV(), blockMip->SRV() };
-		ID3D11UnorderedAccessView* gatherUAVs[] = { cellBounce->UAV() };
-		context->CSSetShaderResources(0, 6, gatherSRVs);
-		context->CSSetUnorderedAccessViews(0, 1, gatherUAVs, nullptr);
-		context->CSSetShader(gatherCS.get(), nullptr, 0);
-		context->DispatchIndirect(args->resource.get(), 0);
-		context->CSSetShaderResources(0, 6, nullSRVs);
-		context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
+		cb.HitPass = hitStage == HitStage::kCount ? kHitsCount : (hitStage == HitStage::kWrite ? kHitsWrite : 0u);
+		voxelCB->Update(cb);
+		ComputePass(conesCS.get(), { coords, info, map, count, grid.sides->srv.get(), grid.radiance->srv.get(), grid.brickMip->srv.get() },
+			{ grid.cellBounce->uav.get(), grid.hitSpans->uav.get(), hitWords->uav.get(), grid.hits ? grid.hits->uav.get() : nullptr })
+			.DispatchIndirect(*sideArgs);
+		if (hitStage == HitStage::kCount) {
+			globals::d3d::context->CopyResource(hitStaging.get(), hitWords->resource.get());
+			hitStage = HitStage::kCounted;
+		} else if (hitStage == HitStage::kWrite) {
+			hitStage = HitStage::kReady;
+		}
 	}
 
-	// rounds along the surfaces, bounce to spread and back
-	if (!cb.OldLeaks) {
-		context->CSSetShader(listed ? spreadListCS.get() : spreadCS.get(), nullptr, 0);
-		for (uint round = 0; round < kSpreadRounds / 2; ++round) {
-			SpreadRound(cellBounce.get(), cellSpread.get(), listed);
-			SpreadRound(cellSpread.get(), cellBounce.get(), listed);
-		}
+	static_assert(kSpreadRounds % 2 == 0);
+	for (uint round = 0; round < kSpreadRounds; ++round) {
+		const auto& from = round % 2 == 0 ? *grid.cellBounce : *grid.cellSpread;
+		const auto& to = round % 2 == 0 ? *grid.cellSpread : *grid.cellBounce;
+		ComputePass(spreadCS.get(), { coords, info, map, count, grid.sides->srv.get(), grid.links->srv.get(), from.srv.get() }, { to.uav.get() }).DispatchIndirect(*sideArgs);
 	}
 }
 
-// the surface sides and their neighbours, only when the grid changed; the hits are recorded again after
+// the surface sides and the neighbours each spreads to; their hits are recorded again after
 void InteriorVoxels::ListSides()
 {
-	auto context = globals::d3d::context;
-	const uint zero[4] = { 0, 0, 0, 0 };
-	context->ClearUnorderedAccessViewUint(listArgs->uav.get(), zero);
-	context->ClearUnorderedAccessViewUint(hitWords->uav.get(), zero);
-	ID3D11ShaderResourceView* collectSRVs[] = { cellInfo->SRV() };
-	ID3D11UnorderedAccessView* collectUAVs[] = { nullptr, listArgs->uav.get(), sideList->UAV() };
-	context->CSSetShaderResources(1, 1, collectSRVs);
-	context->CSSetUnorderedAccessViews(0, 3, collectUAVs, nullptr);
-	context->CSSetShader(collectCS.get(), nullptr, 0);
-	context->DispatchIndirect(args->resource.get(), 0);
-	context->CSSetShader(listArgsCS.get(), nullptr, 0);
-	context->Dispatch(1, 1, 1);
-	ID3D11ShaderResourceView* nullSRVs[6] = {};
-	ID3D11UnorderedAccessView* nullUAVs[3] = {};
-	context->CSSetShaderResources(1, 1, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 3, nullUAVs, nullptr);
-
-	ID3D11ShaderResourceView* linkSRVs[] = { brickCoords->SRV(), cellInfo->SRV(), brickMap->srv.get(), nullptr, listArgs->srv.get(), sideList->SRV() };
-	ID3D11UnorderedAccessView* linkUAVs[] = { nullptr, sideLinks->UAV() };
-	context->CSSetShaderResources(0, 6, linkSRVs);
-	context->CSSetUnorderedAccessViews(0, 2, linkUAVs, nullptr);
-	context->CSSetShader(linksCS.get(), nullptr, 0);
-	context->DispatchIndirect(listArgs->resource.get(), 12);
-	context->CSSetShaderResources(0, 6, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
-
+	Clear(*sideArgs);
+	Clear(*hitWords);
+	ComputePass(collectCS.get(), { nullptr, grid.cellInfo->srv.get() }, { sideArgs->uav.get(), grid.sides->uav.get() }).DispatchIndirect(*brickArgs);
+	ComputePass(sideArgsCS.get(), { nullptr }, { sideArgs->uav.get() }).Dispatch(1);
+	ComputePass(linksCS.get(), { brickCoords->srv.get(), grid.cellInfo->srv.get(), grid.brickMap->srv.get(), sideArgs->srv.get(), grid.sides->srv.get() }, { nullptr, nullptr, grid.links->uav.get() }).DispatchIndirect(*sideArgs);
 	sidesDirty = false;
-	sidesOldLeaks = cb.OldLeaks != 0;
 	hitStage = HitStage::kCount;
-	hitSlice = 0;
 }
 
-// one slice a frame: count the hits, read the total back, make the buffer, write them
-void InteriorVoxels::RecordHits()
+// room for the hits once their number is back from the gpu
+void InteriorVoxels::MakeHits()
 {
-	auto context = globals::d3d::context;
-	if (hitStage == HitStage::kRead) {
-		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (FAILED(context->Map(hitStaging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
-			return;
-		}
-		const uint words = *static_cast<const uint*>(mapped.pData);
-		context->Unmap(hitStaging.get(), 0);
-		hits = MakeHits(words);
-		hitStage = HitStage::kWrite;
-	}
-	const bool write = hitStage == HitStage::kWrite;
-	cb.HitSlice = hitSlice;
-	cb.HitWrite = write ? 1u : 0u;
-	voxelCB->Update(cb);
-	ID3D11ShaderResourceView* srvs[] = { brickCoords->SRV(), cellInfo->SRV(), nullptr, brickMap->srv.get(), brickMip->SRV(), nullptr, listArgs->srv.get(), sideList->SRV() };
-	ID3D11UnorderedAccessView* uavs[] = { nullptr, nullptr, nullptr, hitSpans->UAV(), hitWords->uav.get(), write ? hits->uav.get() : nullptr };
-	context->CSSetShaderResources(0, 8, srvs);
-	context->CSSetUnorderedAccessViews(0, 6, uavs, nullptr);
-	context->CSSetShader(recordHitsCS.get(), nullptr, 0);
-	context->DispatchIndirect(listArgs->resource.get(), 12);
-	ID3D11ShaderResourceView* nullSRVs[8] = {};
-	ID3D11UnorderedAccessView* nullUAVs[6] = {};
-	context->CSSetShaderResources(0, 8, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 6, nullUAVs, nullptr);
-
-	++hitSlice;
-	if (hitSlice < kHitSlices) {
+	const auto counted = ReadStaging(hitStaging.get());
+	if (counted.empty())
 		return;
+	const uint64_t words = std::max(counted[0], 4u);
+	try {
+		if (!grid.hits || grid.hits->desc.ByteWidth < words * sizeof(uint)) {
+			grid.hits = nullptr;
+			// a grid that moves needs a little more or less each time
+			grid.hits = MakeBuffer("RadianceCascades::VoxelHits", 0, window.Whole() ? words : words + words / 8, kBindRead | kBindWrite);
+		}
+		Clear(*grid.hits);
+		hitStage = HitStage::kWrite;
+	} catch (const std::exception& e) {
+		logger::warn("[RadianceCascades] No room for the interior layer's {} hit words ({}); its cones are walked every time.", words, e.what());
+		hitStage = HitStage::kOff;
 	}
-	hitSlice = 0;
-	if (write) {
-		hitStage = HitStage::kReady;
-	} else {
-		context->CopyResource(hitStaging.get(), hitWords->resource.get());
-		hitStage = HitStage::kRead;
-	}
-}
-
-// the sun's share at every surface side, one group per brick
-void InteriorVoxels::TraceSun()
-{
-	auto context = globals::d3d::context;
-	ID3D11Buffer* cbs[] = { voxelCB->CB() };
-	context->CSSetConstantBuffers(2, 1, cbs);
-	ID3D11ShaderResourceView* srvs[] = { brickMap->srv.get(), occupancy->SRV(), cellInfo->SRV(), nullptr, nullptr, nullptr, nullptr, brickCoords->SRV(), cellInstance->SRV() };
-	ID3D11UnorderedAccessView* uavs[] = { nullptr, nullptr, nullptr, cellSun->UAV() };
-	context->CSSetShaderResources(0, 9, srvs);
-	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-	context->CSSetShader(sunCS.get(), nullptr, 0);
-	context->DispatchIndirect(args->resource.get(), 0);
-	ID3D11ShaderResourceView* nullSRVs[9] = {};
-	ID3D11UnorderedAccessView* nullUAVs[4] = {};
-	context->CSSetShaderResources(0, 9, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 4, nullUAVs, nullptr);
-}
-
-void InteriorVoxels::SpreadRound(StructuredBuffer* a_source, StructuredBuffer* a_dest, bool a_listed)
-{
-	auto context = globals::d3d::context;
-	ID3D11ShaderResourceView* srvs[] = { brickCoords->SRV(), cellInfo->SRV(), brickMap->srv.get(), a_source->SRV(), listArgs->srv.get(), sideList->SRV(), sideLinks->SRV() };
-	ID3D11UnorderedAccessView* uavs[] = { a_dest->UAV() };
-	const UINT srvCount = a_listed ? 7 : 4;
-	context->CSSetShaderResources(0, srvCount, srvs);
-	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-	if (a_listed) {
-		context->DispatchIndirect(listArgs->resource.get(), 12);
-	} else {
-		context->DispatchIndirect(args->resource.get(), 0);
-	}
-	ID3D11ShaderResourceView* nullSRVs[7] = {};
-	ID3D11UnorderedAccessView* nullUAVs[1] = {};
-	context->CSSetShaderResources(0, srvCount, nullSRVs);
-	context->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
 }
 
 // this frame's counters into a free staging buffer, with the cpu side as it stood
 void InteriorVoxels::CopyStats()
 {
 	const uint index = statsNext;
-	if (statsPending[index]) {
+	if (statsPending[index])
 		return;
-	}
 	auto context = globals::d3d::context;
 	context->CopySubresourceRegion(statsStaging[index].get(), 0, 0, 0, 0, statsFrame->resource.get(), 0, nullptr);
 	context->CopySubresourceRegion(statsStaging[index].get(), 0, static_cast<UINT>(kStatCount * sizeof(uint)), 0, 0, statsTotal->resource.get(), 0, nullptr);
 
 	auto& snapshot = statsSnapshot[index];
-	for (int a = 0; a < 3; ++a) {
-		snapshot.grid[a] = cb.GridDims[a];
-		snapshot.origin[a] = cb.GridOrigin[a];
-	}
-	snapshot.instances = cb.InstanceCount;
-	snapshot.triangles = cb.TriangleCount;
+	std::ranges::copy(cb.GridDims, snapshot.grid);
+	std::ranges::copy(cb.GridOrigin, snapshot.origin);
+	for (int a = 0; a < 3; ++a)
+		snapshot.cell[a] = cellBlocks[a] * BrickWindow::kBlockBricks;
+	snapshot.reach = window.Whole() ? 0.0f : Reach();
+	snapshot.brickCap = cb.BrickCap;
+	snapshot.meshes = meshTotal;
+	snapshot.triangles = triangleTotal;
 	snapshot.pendingTextures = static_cast<uint>(pending.size());
 	snapshot.taken = takenCount;
 	snapshot.hidden = hiddenCount;
 	snapshot.outside = outsideCount;
 	snapshot.dropped = droppedCount;
 	snapshot.lights.clear();
-	const RE::NiPoint3 camera{ cb.CameraPosition[0], cb.CameraPosition[1], cb.CameraPosition[2] };
-	for (uint i = 0; i < kMaxLights; ++i) {
+	const auto eye = Camera();
+	for (uint i = 0; i < slotCount; ++i) {
 		const auto& slot = slots[i];
-		if (slot.key == 0) {
+		if (slot.key == 0)
 			continue;
-		}
-		LightStat light{};
-		light.slot = i;
-		light.radius = slot.data.radius;
-		light.fade = slot.data.fade;
-		light.distance = camera.GetDistance(slot.traced);
-		light.height = slot.traced.z;
-		light.shadow = slot.shadow;
-		light.spot = slot.cone.right[3] != 0.0f;
-		snapshot.lights.push_back(light);
+		snapshot.lights.push_back({
+			.slot = i,
+			.radius = slot.data.radius,
+			.fade = slot.data.fade,
+			.distance = eye.GetDistance(slot.traced),
+			.height = slot.traced.z,
+			.shadow = slot.shadow,
+			.spot = slot.cone.right[3] != 0.0f,
+		});
 	}
 	std::ranges::sort(snapshot.lights, std::greater{}, &LightStat::radius);
 	statsCopyIndex[index] = ++statsCopies;
@@ -1408,13 +1357,9 @@ void InteriorVoxels::ReadStats()
 {
 	auto context = globals::d3d::context;
 	for (uint i = 0; i < kStatStaging; ++i) {
-		if (!statsPending[i]) {
-			continue;
-		}
 		D3D11_MAPPED_SUBRESOURCE mapped{};
-		if (FAILED(context->Map(statsStaging[i].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
+		if (!statsPending[i] || FAILED(context->Map(statsStaging[i].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)))
 			continue;
-		}
 		statsPending[i] = false;
 		if (statsCopyIndex[i] > statsShown) {
 			statsShown = statsCopyIndex[i];

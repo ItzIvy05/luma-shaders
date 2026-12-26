@@ -1,7 +1,4 @@
-// Terrain heightmap and bounce lighting shared by the far layer (FarUpdateCS): Terrain Shadows' heightmap,
-// the sun and ambient that light bounce surfaces, and the albedo measured from the screen.
-// Include after Common.hlsli with TerrainHeight and AlbedoMap declared and
-// TERRAIN_SHADOW_REGISTER defined.
+// What the far layer bounces (FarUpdateCS); include after Common.hlsli, with TerrainHeight and AlbedoAverage declared and TERRAIN_SHADOW_REGISTER defined.
 
 #ifndef RC_TERRAIN_HLSLI
 #define RC_TERRAIN_HLSLI
@@ -17,17 +14,13 @@
 #	include "PhysicalSky/Common.hlsli"
 #endif
 
-// Linear albedo off-screen light bounces from: the smoothed screen-wide average (one value everywhere, so rays never pick up per-cell contrast), or Bounce Albedo when not measured.
-float3 BounceAlbedoAt(float3 positionMS)
+// Linear albedo off-screen light bounces from.
+float3 BounceAlbedo()
 {
-	float3 albedo = ColorManagement::SceneToLinear(FarBounce.xxx);
+	float4 average = 0;
 	[branch] if (MeasureAlbedo != 0)
-	{
-		const float4 screen = AlbedoMap.Load(int3(0, kAlbedoCells, 0));
-		if (screen.a > 1e-4)
-			albedo = screen.rgb;
-	}
-	return albedo;
+		average = AlbedoAverage[0];
+	return average.a > 0 ? average.rgb : ColorManagement::SceneToLinear(FarBounce.xxx);
 }
 
 // Terrain height at absolute world xy; far below everything outside the heightmap.

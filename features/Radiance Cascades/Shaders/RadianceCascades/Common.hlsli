@@ -1,5 +1,4 @@
-// Shared constants and helpers for the radiance cascades near layer.
-// All cascade work happens on a half-resolution grid ("work pixels").
+// Constants and helpers of the radiance cascades near layer, which works on a half-resolution grid ("work pixels").
 
 #ifndef RC_COMMON_HLSLI
 #define RC_COMMON_HLSLI
@@ -12,57 +11,56 @@ cbuffer RCPerPass : register(b1)
 	float2 NDCToViewMul;
 	float2 NDCToViewAdd;
 
-	uint2 WorkSize;  // half-resolution grid in use this frame (dynamic resolution applied)
+	uint2 WorkSize;  // work pixels in use this frame (dynamic resolution applied)
 	float2 RcpWorkSize;
 
-	float2 FullUVScale;  // work uv -> uv in the full-resolution engine targets
+	float2 FullUVScale;     // work uv -> uv in the full-resolution engine targets
+	float2 RcpTextureSize;  // 1 / allocated size of the work-grid textures; WorkSize may cover only part of them
+
+	uint2 FullSize;      // full-resolution pixels in use this frame
+	uint2 ParentProbes;  // probe grid of cascade CascadeIndex + 1
+
+	uint2 TileBits;  // log2 of the directions along x and y in a probe's tile
+	uint2 ParentTileBits;
+
+	uint2 SiblingBits;  // log2 of the texels along x and y the reader below averages in one fetch
 	uint CascadeIndex;
-	uint CascadeCount;
+	float InteriorFade;  // per game unit from the camera, see InteriorCover
 
-	uint ProbeSpacing;    // work pixels between probes of this cascade
-	uint TileSize;        // directions per axis in a probe tile; directions = TileSize^2
-	float IntervalStart;  // ray interval of this cascade, in work pixels
-	float IntervalLength;
+	uint StepCount;       // samples per ray interval
+	float IntervalStart;  // work pixels from the probe
+	float StepGrowth;     // a step that starts at t ends at t * StepGrowth + StepLength
+	float StepLength;
 
-	uint StepCount;   // samples per interval
 	float Thickness;  // assumed depth of surfaces, game units
 	float Strength;
-	uint AOCascades;  // cascades whose occlusion counts toward AO
-
-	uint2 ParentProbes;  // probe grid of cascade CascadeIndex + 1
-	uint FrameIndex;
-	float HistoryWeight;  // share of last frame kept in the resolve, 0 = none
-
-	float2 ProbeJitter;     // this frame's offset of the cascade-0 probe grid, in cascade-0 probe spacings
-	float DirectionOffset;  // this frame's rotation of every direction set, in cascade-0 sectors (0..1)
 	float AOPower;
+	float AORadius;  // distance past which a surface no longer darkens the AO, game units
 
-	float2 RcpTextureSize;  // 1 / allocated size of the work-grid textures; WorkSize may cover only part of them
-	uint2 FullSize;         // full-resolution pixels in use this frame
+	float2 ProbeJitter;   // this frame's offset of the cascade-0 probe grid, in work pixels
+	float HistoryWeight;  // share of last frame kept in the resolve, 0 = none
+	uint FrameIndex;
 
 	uint3 FarDims;        // far layer cells per axis; the texture stacks six faces along z
 	uint FarEnabled;      // 1 when the far layer was built this frame (exteriors with Skylighting)
-	float FarBounce;      // albedo of surfaces the far layer assumes around each cell
+	float FarBounce;      // albedo of the surfaces the far layer assumes around each cell
 	float FarSky;         // weight of sky light in the far layer; 0 while the game's ambient is kept whole
-	float AORadius;       // distance past which a surface no longer darkens the AO, game units
 	float AmbientAmount;  // share of the ambient's occlusion taken from the traced environment
+	float AmbientBounce;  // share of the game's ambient term kept in the radiance; 1 leaves the lit scene as it is
 
-	uint InteriorEnabled;    // 1 when the interior voxel layer is built this frame
+	float InteriorCover;     // the interior layer carries saturate(InteriorCover - distance * InteriorFade) of a pixel's light; 0 without its grid
 	float InteriorStrength;  // multiplier on interior-layer light
 	float InteriorReach;     // indoors, distance past which the screen trace leaves light to the interior layer; 0 = no limit
-	float AmbientBounce;     // share of the game's ambient term kept in the radiance; 1 leaves the lit scene as it is
+	float MultiBounce;       // share of last frame's indirect light that bounces again; 0 without history
 
 	uint EnvFlags;          // kEnvSkylighting, kEnvIBL: which environment inputs are bound
-	float MultiBounce;      // share of last frame's indirect light that bounces again; 0 without history
 	uint DetailAO;          // 1 when the full-resolution traced AO (CORTAO) is bound for the upsample
 	float DetailAOHistory;  // share of last frame's traced AO kept; 0 without usable history
+	uint MeasureAlbedo;     // 1 when off-screen bounce takes the albedo measured on screen, 0 for FarBounce
 
-	uint TerrainBound;          // 1 when Terrain Shadows' heightmap is bound, so the far layer can skip cells under the ground
-	uint MeasureAlbedo;         // 1 when the albedo map is measured from the screen, 0 when the Bounce Albedo setting stands in
 	float2 TerrainHeightRange;  // world z of heightmap values 0 and 1
-
-	int2 AlbedoOrigin;      // world cell of the albedo map's lowest corner this frame
-	int2 AlbedoPrevOrigin;  // the same last frame; texels now holding another cell start over
+	uint TerrainBound;          // 1 when Terrain Shadows' heightmap is bound, so the far layer can skip cells under the ground
+	uint AlbedoReset;           // 1 starts the measured albedo over
 };
 
 static const float kSkyViewZ = 1e7;
@@ -71,65 +69,45 @@ static const uint kEnvSkylighting = 1;
 static const uint kEnvIBL = 2;
 static const uint3 kSkyDims = uint3(256, 256, 128);                // Mirrors Skylighting::ARRAY_DIM.
 static const float3 kSkyVolumeSize = 10000.0 * float3(1, 1, 0.5);  // Mirrors Skylighting::ARRAY_SIZE.
-
-// Skylighting cells the far grid starts before the volume's edge, so far cells stay on world-aligned boundaries as the volume scrolls.
-uint3 FarPhase() { return SharedData::skylightingSettings.ArrayOrigin.xyz & (kSkyDims / FarDims - 1); }
-static const uint kProbeSpacing0 = 2;
-static const uint kTile0 = 2;
-uint ProbeSpacing0() { return kProbeSpacing0; }
-
-// Albedo map: top-down world cells around the camera, stored toroidally; row kAlbedoCells holds the
-// smoothed screen-wide average in texel 0. Mirrors RadianceCascades::kAlbedoCells.
-static const int kAlbedoCells = 256;
-static const float kAlbedoCellSize = 64.0;  // game units; the map reaches past the terrain trace's 8000
-static const float kAlbedoSplatScale = 1024.0;
-static const float kAlbedoHistory = 20.0;   // frames of weight an albedo map cell averages over
-static const float kAlbedoConfident = 8.0;  // accumulated weight at which a cell no longer leans on the screen-wide average
-
-// Texel of the albedo map that holds world cell `cell`; kAlbedoCells is a power of two, so the mask
-// is a modulo that stays positive for negative cells.
-int2 AlbedoTexel(int2 cell)
-{
-	return cell & (kAlbedoCells - 1);
-}
-
-bool AlbedoCellInMap(int2 cell)
-{
-	return all(cell >= AlbedoOrigin) && all(cell < AlbedoOrigin + kAlbedoCells);
-}
+static const uint kProbeSpacing0 = 2;                              // Mirrors RadianceCascades::kProbeSpacing0.
+static const float3 kLuminance = float3(0.2126, 0.7152, 0.0722);
 
 SamplerState samplerPointClamp : register(s0);
 SamplerState samplerLinearClamp : register(s1);
 
-// Centre of probe p of a cascade with the given spacing, in work pixels, including this frame's jitter on cascade 0.
-float2 ProbeCentre(uint2 p, uint spacing)
+// Skylighting cells the far grid starts before the volume's edge, so far cells stay on world-aligned boundaries as the volume scrolls.
+uint3 FarPhase() { return SharedData::skylightingSettings.ArrayOrigin.xyz & (kSkyDims / FarDims - 1); }
+
+uint ProbeSpacing(uint cascade) { return kProbeSpacing0 << cascade; }
+
+// Centre of probe p in work pixels; only cascade 0 jitters, a shift of the sparser grids reads as flicker.
+float2 ProbeCentre(uint2 p, uint cascade)
 {
-	return (p + 0.5) * spacing + (spacing == kProbeSpacing0 ? (ProbeJitter - 0.5) * ProbeSpacing0() : 0.0);
+	return (p + 0.5) * ProbeSpacing(cascade) + (cascade == 0 ? ProbeJitter : 0.0);
 }
 
 float3 WorkToViewPosition(float2 workPos, float viewZ)
 {
-	float2 uv = workPos * RcpWorkSize;
-	float3 p;
-	p.xy = (NDCToViewMul * uv + NDCToViewAdd) * viewZ;
-	p.z = viewZ;
-	return p;
+	return float3((NDCToViewMul * (workPos * RcpWorkSize) + NDCToViewAdd) * viewZ, viewZ);
 }
 
-// Full-resolution pixel under the centre of work pixel p. Integer maths: the centre sits on a
-// full-resolution texel corner, where a point sampler's choice of texel is not defined.
+// Full-resolution pixel under the centre of work pixel p; integer maths, as the centre sits on a texel corner.
 uint2 WorkToFullPixel(uint2 p)
 {
 	return min(((p * 2 + 1) * FullSize) / (WorkSize * 2), FullSize - 1);
 }
 
-// Direction j of a probe with TileSize^2 directions, as an angle around the screen.
-// The rotation is shared by every cascade and stays inside one cascade-0 sector, so each parent
-// direction's sector still contains exactly its four children.
-float2 DirectionFromIndex(uint j, uint directionCount)
+// Relative change of 1 / view z per work pixel, which is linear across a plane on screen.
+uint PackSlope(float2 slope) { return f32tof16(slope.x) | (f32tof16(slope.y) << 16); }
+float2 UnpackSlope(uint packed) { return float2(f16tof32(packed), f16tof32(packed >> 16)); }
+
+// Share of the light at view position P the interior layer carries, for the rest the game's ambient stays.
+float InteriorShare(float3 P) { return saturate(InteriorCover - length(P) * InteriorFade); }
+
+// How close Q lies to the plane through P, 1 on it; tolerance is a share of the view depth.
+float PlaneWeight(float3 Q, float3 P, float3 N, float tolerance)
 {
-	float a = ((j + 0.5) / directionCount + DirectionOffset / 4.0) * Math::TAU;
-	return float2(cos(a), sin(a));
+	return exp(-abs(dot(Q - P, N)) / max(P.z * tolerance, 1.0));
 }
 
 uint SpreadBits(uint v)
@@ -140,10 +118,17 @@ uint SpreadBits(uint v)
 	return (v | (v << 1)) & 0x55555555u;
 }
 
-// Morton order: the four directions of the cascade above that subdivide this one fill the 2x2 block at 2 * local.
+// Morton order: the directions of the cascade above that subdivide this one are neighbours in its tile.
 uint DirectionIndex(uint2 local)
 {
 	return SpreadBits(local.x) | (SpreadBits(local.y) << 1);
+}
+
+float2 DirectionFromIndex(uint j, uint directionCount)
+{
+	float2 dir;
+	sincos((j + 0.5) / directionCount * Math::TAU, dir.y, dir.x);
+	return dir;
 }
 
 #endif
