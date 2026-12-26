@@ -49,6 +49,8 @@ cbuffer PerTechnique : register(b0)
 	float DensityContribution : packoffset(c23.z);
 }
 
+static const float3 CascadeRasterDepthBias = float3(160, 100, 100) / 65535.0;
+
 float SunVisibility(float3 positionWS, float shadowMapDepth)
 {
 	bool lit = !SharedData::InInterior;
@@ -56,6 +58,9 @@ float SunVisibility(float3 positionWS, float shadowMapDepth)
 		uint cascadeIndex = ShadowMapCount >= 3.0f && shadowMapDepth > EndSplitDistances.y ? 2 : shadowMapDepth > EndSplitDistances.x ? 1 :
 		                                                                                                                                0;
 		float shadowMapThreshold = cascadeIndex == 0 ? 0.01f : 0.0f;
+		if (SharedData::InInterior) {
+			shadowMapThreshold = -CascadeRasterDepthBias[cascadeIndex];
+		}
 		float4x3 lightProjectionMatrix = ShadowMapProj[cascadeIndex];
 
 		float3 positionLS = mul(transpose(lightProjectionMatrix), float4(positionWS, 1)).xyz;

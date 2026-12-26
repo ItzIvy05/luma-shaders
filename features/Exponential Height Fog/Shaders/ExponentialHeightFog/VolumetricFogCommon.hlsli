@@ -288,7 +288,12 @@ namespace ExponentialHeightFog
 	{
 		const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
 		const float scale = fog.volumetricFogEnabled ? fog.volumetricFogExtinctionScale * 0.5f : 0.48045301392f;
-		if (scale <= 0.0f || fog.sunlightAttenuationAmount <= 0.0f || max(fog.fogDensity, fog.fogDensity2) <= 0.0f)
+		// HeightFogCurvedOpticalDepth takes densities in settings units; the volumetric scale already holds the extinction scale.
+		const float densityScale = 1000.0f;
+		const float density = GetHeightFogDensity() * densityScale;
+		const float density2 = GetHeightFogDensity2() * densityScale;
+		const float attenuation = saturate(fog.sunlightAttenuationAmount);
+		if (scale <= 0.0f || attenuation <= 0.0f || max(density, density2) <= 0.0f)
 			return 1.0f;
 		float height = positionWS.z + cameraWS.z;
 		float cosine = lightDirection.z;
@@ -310,11 +315,11 @@ namespace ExponentialHeightFog
 		cosine = clamp(dot(planetPosition, lightDirection) / max(radius, 1.0f), -1.0f, 1.0f);
 		const float horizonSquared = max(radialHeight * (2.0f * planetRadius + radialHeight), 0.0f);
 		if (cosine < 0.0f && radius * radius * cosine * cosine >= horizonSquared)
-			return 1.0f - saturate(fog.sunlightAttenuationAmount);
-		const float opticalDepth = HeightFogCurvedOpticalDepth(height, fog.fogHeight, fog.fogHeightFalloff, fog.fogDensity, cosine, radius) +
-		                           HeightFogCurvedOpticalDepth(height, fog.fogHeight2, fog.fogHeightFalloff2, fog.fogDensity2, cosine, radius);
+			return 1.0f - attenuation;
+		const float opticalDepth = HeightFogCurvedOpticalDepth(height, fog.fogHeight, fog.fogHeightFalloff, density, cosine, radius) +
+		                           HeightFogCurvedOpticalDepth(height, fog.fogHeight2, fog.fogHeightFalloff2, density2, cosine, radius);
 		const float transmittance = exp(-min(scale * opticalDepth, 80.0f));
-		return lerp(1.0f, transmittance, saturate(fog.sunlightAttenuationAmount));
+		return lerp(1.0f, transmittance, attenuation);
 	}
 }
 

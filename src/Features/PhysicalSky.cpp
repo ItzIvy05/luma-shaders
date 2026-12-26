@@ -574,6 +574,14 @@ void PhysicalSky::RestoreDefaultSettings()
 	sceneAerosolPicker = {};
 }
 
+void PhysicalSky::Settings::SanitizePlanet()
+{
+	const Settings defaults{};
+	planetRadius = std::isfinite(planetRadius) ? std::clamp(planetRadius, 100.f, 1.0e5f) : defaults.planetRadius;
+	atmosphereRadius = std::max(std::isfinite(atmosphereRadius) ? atmosphereRadius : defaults.atmosphereRadius, planetRadius + 1.f);
+	shadowVolumeRange = std::isfinite(shadowVolumeRange) ? std::clamp(shadowVolumeRange, 1.f, 16.f) : defaults.shadowVolumeRange;
+}
+
 void PhysicalSky::LoadSettings(json& o_json)
 {
 	// The aerosol mixture, loading and humidity are authoring inputs: the value the shader reads and
@@ -587,6 +595,7 @@ void PhysicalSky::LoadSettings(json& o_json)
 	settings = o_json;
 	settings.cloudBlurRadius = std::clamp(settings.cloudBlurRadius, 0, 2);
 	settings.SanitizeLightning();
+	settings.SanitizePlanet();
 	for (auto* color : { &settings.sunlightColor, &settings.masserColor, &settings.secundaColor })
 		ClampLightColor(*color);
 	if (settings.aerosolType != loadedType ||
@@ -1028,8 +1037,12 @@ void PhysicalSky::SettingsAtmosphere()
 				"On Earth, they are about 6360 km and 6420 km respectively."));
 		};
 		ImGui::InputFloat(T(TKEY("planet_radius"), "Planet Radius"), &settings.planetRadius, 1.f, 100000.f, "%.1f km");
+		if (ImGui::IsItemDeactivatedAfterEdit())
+			settings.SanitizePlanet();
 		planetRadiusTip();
 		ImGui::InputFloat(T(TKEY("atmosphere_radius"), "Atmosphere Radius"), &settings.atmosphereRadius, 1.f, 100000.f, "%.1f km");
+		if (ImGui::IsItemDeactivatedAfterEdit())
+			settings.SanitizePlanet();
 		planetRadiusTip();
 	}
 }
@@ -1254,7 +1267,7 @@ void PhysicalSky::SettingsVolumetricClouds()
 	DrawCirrusSection();
 	DrawCloudStormSection();
 	if (ImGui::CollapsingHeader(T(TKEY("voxel_section"), "Voxel Clouds"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
-		const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+		const auto camera = globals::game::GetWorldFrameBuffer().GetCameraPosAdjust();
 		voxelCloudManager.DrawSettings(settings.voxelClouds, GetCurrentWorldspaceEditorID(),
 			{ camera.x * Util::Units::GAME_UNIT_TO_M, camera.y * Util::Units::GAME_UNIT_TO_M, (camera.z - cbData.zBottom) * Util::Units::GAME_UNIT_TO_M });
 	}
@@ -1426,7 +1439,7 @@ void PhysicalSky::DrawLowCloudSection()
 		if (ImGui::TreeNode(T(TKEY("cloud_local_section"), "Local Cloud"))) {
 			Util::Text::WrappedSecondary("%s", T(TKEY("cloud_local_desc"),
 												   "A single authored cloud map placed in the world for hero shapes; it replaces the weather map inside its rectangle."));
-			const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+			const auto camera = globals::game::GetWorldFrameBuffer().GetCameraPosAdjust();
 			localNdfManager.DrawSettings(settings.cloudMap, GetCurrentWorldspaceEditorID(),
 				{ camera.x * Util::Units::GAME_UNIT_TO_M, camera.y * Util::Units::GAME_UNIT_TO_M });
 			ImGui::TreePop();
@@ -1585,7 +1598,7 @@ void PhysicalSky::DrawCloudQualitySection()
 		ImGui::SliderFloat(T(TKEY("ray_march_range"), "Ray March Range"), &settings.rayMarchRange, 1.f, 64.f, "%.1f km");
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("%s", T(TKEY("ray_march_range_desc"), "Maximum low-cloud distance from the camera, including clear space before and between clouds."));
-		ImGui::SliderFloat(T(TKEY("shadow_volume_range"), "Shadow Volume Range"), &settings.shadowVolumeRange, 1.f, 16.f, "%.1f km");
+		ImGui::SliderFloat(T(TKEY("shadow_volume_range"), "Shadow Volume Range"), &settings.shadowVolumeRange, 1.f, 16.f, "%.1f km", ImGuiSliderFlags_AlwaysClamp);
 		Util::HoverTip(T(TKEY("shadow_volume_range_tooltip"), "Horizontal reach of the cloud shadow volume around the camera. Its resolution is fixed, so a larger range shadows farther clouds and ground with less detail."));
 		ImGui::SliderFloat(T(TKEY("cloud_march_step_scale"), "Cloud March Step Scale"), &settings.marchStepScale, 0.125f, 2.f, "%.3f", ImGuiSliderFlags_Logarithmic);
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -1657,7 +1670,8 @@ void PhysicalSky::DrawDebugSection()
 		ImGui::SliderFloat(T(TKEY("view_scale"), "View Scale"), &debugScale, 0.1f, 1.f);
 
 		static const char* cubeFaces[] = { "+X", "-X", "+Y", "-Y", "+Z", "-Z" };
-		if (ImGui::SliderInt(T(TKEY("cubemap_face"), "Cubemap Face"), &debugCubeFace, 0, 5, cubeFaces[debugCubeFace]))
+		debugCubeFace = std::clamp(debugCubeFace, 0, 5);
+		if (ImGui::SliderInt(T(TKEY("cubemap_face"), "Cubemap Face"), &debugCubeFace, 0, 5, cubeFaces[debugCubeFace], ImGuiSliderFlags_AlwaysClamp))
 			debugCubeFaceSrvs.clear();
 
 		if (ImGui::TreeNode(T(TKEY("sky"), "Sky"))) {
@@ -1822,6 +1836,18 @@ void PhysicalSky::SetupResources()
 		texTrLut->CreateSRV(srvDesc);
 		texTrLut->CreateUAV(uavDesc);
 
+		{
+			auto dirLightTrDesc = tex2dDesc;
+			dirLightTrDesc.Width = 1;
+			dirLightTrDesc.Height = 1;
+			texDirLightTr = eastl::make_unique<Texture2D>(dirLightTrDesc, "PhysicalSky::DirLightTr");
+			texDirLightTr->CreateSRV(srvDesc);
+			texDirLightTr->CreateUAV(uavDesc);
+
+			constexpr float kOne[4] = { 1.f, 1.f, 1.f, 1.f };
+			globals::d3d::context->ClearUnorderedAccessViewFloat(texDirLightTr->uav.get(), kOne);
+		}
+
 		tex2dDesc.Width = kMsLutW;
 		tex2dDesc.Height = kMsLutH;
 
@@ -1927,6 +1953,8 @@ void PhysicalSky::UpdateShaders()
 		atmosphereLutCache.Invalidate();
 	}
 	shaders.Publish();
+	if (shaders.Pending())
+		atmosphereLutCache.Invalidate();
 	if (!baseShadersQueued) {
 		CompileShaders();
 		baseShadersQueued = true;
@@ -1965,7 +1993,7 @@ void PhysicalSky::CompileShaders()
 bool PhysicalSky::ShadersOK()
 {
 	bool baseShadersOk = csDiskPhaseLutGen && texDiskPhaseLut && diskPhaseCb && csTrLutGen && csMsLutGen && csSvLutGen && csApLutGen && csShadowAccum && csShadowAccumHalfRes &&
-	                     texTrLut && texSvLut && texApLut && texApShadow;
+	                     texTrLut && texDirLightTr && texSvLut && texApLut && texApShadow;
 	// The cloud maps themselves are created lazily by the first generation
 	// dispatch, so readiness is a property of the generation shaders. The render
 	// path still verifies every texture before binding.
@@ -2266,6 +2294,7 @@ void PhysicalSky::Reset()
 	const auto blend = skySync.GetDirectionalLightBlend(sky);
 	const std::array bodyRadii{ cbData.diskAngularRadius.x, cbData.diskAngularRadius.y, cbData.diskAngularRadius.z };
 	cbData.diskAngularRadius.w = std::lerp(bodyRadii[static_cast<size_t>(blend.source)], bodyRadii[static_cast<size_t>(blend.target)], blend.targetWeight);
+	cbData.dirLightDiskSinCos = { std::sin(cbData.diskAngularRadius.w), std::cos(cbData.diskAngularRadius.w), 0.f, 0.f };
 	cbData.dirLightBodyDir = { blend.direction.x, blend.direction.y, blend.direction.z };
 	cbData.dirLightDiskIndex = static_cast<uint>(blend.discBody);
 	const auto discDir = skySync.GetCelestialDirection(globals::game::sky, blend.discBody);
@@ -2291,6 +2320,8 @@ void PhysicalSky::ReflectionsPrepass()
 		globals::d3d::context->PSSetShaderResources(109, 1, &lightningReflection);
 		std::array srvs = { texTrLut->srv.get(), texSvLut->srv.get(), texApLut->srv.get() };
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());
+		ID3D11ShaderResourceView* dirLightTrSrv = texDirLightTr ? texDirLightTr->srv.get() : nullptr;
+		globals::d3d::context->PSSetShaderResources(54, 1, &dirLightTrSrv);
 		ID3D11ShaderResourceView* shadowSrv = texShadowVolume ? texShadowVolume->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(112, 1, &shadowSrv);
 		auto* shadowMeanSrv = texCloudShadowMean ? texCloudShadowMean->srv.get() : nullptr;
@@ -2450,6 +2481,8 @@ void PhysicalSky::Prepass()
 		globals::d3d::context->PSSetShaderResources(113, 1, &channels);
 		globals::d3d::context->PSSetShaderResources(109, 1, &reflection);
 		globals::d3d::context->PSSetShaderResources(61, (uint)srvs.size(), srvs.data());
+		auto* dirLightTrSrv = texDirLightTr ? texDirLightTr->srv.get() : nullptr;
+		globals::d3d::context->PSSetShaderResources(54, 1, &dirLightTrSrv);
 		auto* skyTailSrv = texSkyTail ? texSkyTail->srv.get() : nullptr;
 		globals::d3d::context->PSSetShaderResources(66, 1, &skyTailSrv);
 		auto* shadowMeanSrv = texCloudShadowMean ? texCloudShadowMean->srv.get() : nullptr;
@@ -2488,11 +2521,11 @@ void PhysicalSky::GenerateLuts()
 		/* ---- DISPATCH ---- */
 		context->CSSetSamplers(0, (int)samplers.size(), samplers.data());
 
-		if (atmosphereLutCache.Update(PhysicalSkyLut::MakeAtmosphereLutKey(cbData))) {
-			// Cached LUTs never self-heal, so bind the constants instead of relying on an earlier pass.
-			ID3D11Buffer* sharedBuffers[2]{ state->sharedDataCB->CB(), state->featureDataCB->CB() };
-			context->CSSetConstantBuffers(5, 2, sharedBuffers);
+		// Cached LUTs never self-heal, so bind the constants instead of relying on an earlier pass.
+		ID3D11Buffer* sharedBuffers[2]{ state->sharedDataCB->CB(), state->featureDataCB->CB() };
+		context->CSSetConstantBuffers(5, 2, sharedBuffers);
 
+		if (atmosphereLutCache.Update(PhysicalSkyLut::MakeAtmosphereLutKey(cbData))) {
 			// -> transmittance
 			uav = texTrLut->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
@@ -2513,15 +2546,17 @@ void PhysicalSky::GenerateLuts()
 			globals::profiler->EndPass();
 		}
 
-		// -> sky-view
-		uav = texSvLut->uav.get();
+		// -> sky-view and directional light transmittance
+		ID3D11UnorderedAccessView* svUavs[2] = { texSvLut->uav.get(), texDirLightTr->uav.get() };
 		srvs = { texTrLut->srv.get(), texMsLut->srv.get() };
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetUnorderedAccessViews(0, 2, svUavs, nullptr);
 		context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
 		context->CSSetShader(csSvLutGen.get(), nullptr, 0);
 		globals::profiler->BeginPass("PhysicalSky::SkyViewLut");
 		context->Dispatch((kSvLutW + 7) >> 3, (kSvLutH + 7) >> 3, 1);
 		globals::profiler->EndPass();
+		ID3D11UnorderedAccessView* nullDirLightTrUav = nullptr;
+		context->CSSetUnorderedAccessViews(1, 1, &nullDirLightTrUav, nullptr);
 
 		// -> aerial perspective
 		uav = texApLut->uav.get();
