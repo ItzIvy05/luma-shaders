@@ -87,6 +87,7 @@ private:
 		uint32_t technique = 0;
 		bool alphaTest = false;
 		uint32_t renderFlags = 0;
+		uint32_t cullMode = 0;
 	};
 
 	struct ShellData

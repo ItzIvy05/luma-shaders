@@ -343,7 +343,6 @@ void IceCover::PostPostLoad()
 void IceCover::DataLoaded()
 {
 	texturesLoaded = LoadTextures();
-	texturesFailed = !texturesLoaded;
 }
 
 void IceCover::SetupResources()
@@ -842,6 +841,7 @@ void IceCover::UpdateFrame()
 		if (active && worldSpace != lastWorldSpace) {
 			lastWorldSpace = worldSpace;
 			clearBreakMap = true;
+			brokenCells.clear();
 		}
 		const auto anchor = player->GetPosition();
 		// placed water is gathered even when nothing freezes, snow fades under it
@@ -1132,8 +1132,11 @@ void IceCover::UploadLand()
 		return;
 	}
 	std::vector<std::array<uint32_t, 4>> builds;
-	for (const auto& build : landBuilds) {
-		if (slotCells[build[0]] == std::array{ std::bit_cast<int32_t>(build[1]), std::bit_cast<int32_t>(build[2]) }) {
+	std::array<bool, MAX_LAND_BLOCKS> queued{};
+	for (auto it = landBuilds.rbegin(); it != landBuilds.rend(); ++it) {
+		const auto& build = *it;
+		if (build[0] < queued.size() && !queued[build[0]] && slotCells[build[0]] == std::array{ std::bit_cast<int32_t>(build[1]), std::bit_cast<int32_t>(build[2]) }) {
+			queued[build[0]] = true;
 			builds.push_back(build);
 		}
 	}
@@ -1427,7 +1430,7 @@ RE::NiPoint3 IceCover::GetFireHit(const Fire& a_fire) const
 	auto hit = a_fire.position;
 	const Lake* crossed = nullptr;
 	for (const auto& lake : lakes) {
-		if (a_fire.velocity.z == 0.0f || a_fire.position.z >= lake.height) {
+		if (a_fire.velocity.z >= 0.0f || a_fire.position.z >= lake.height) {
 			continue;
 		}
 		if (crossed && lake.height >= crossed->height) {

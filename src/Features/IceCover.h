@@ -296,7 +296,6 @@ private:
 	bool peakWinter = false;
 	bool clearBreakMap = true;
 	bool texturesLoaded = false;
-	bool texturesFailed = false;
 	bool baked = false;
 	bool bakeFailed = false;
 	uint32_t materialSet = 0;
