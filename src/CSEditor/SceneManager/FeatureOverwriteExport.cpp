@@ -534,6 +534,8 @@ namespace
 	bool RunExport()
 	{
 		auto* manager = BaselineManager::GetSingleton();
+		auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		catalog.WaitForConflictScan();
 		// One file per feature, so a failure puts the ones already written back as they were.
 		std::vector<std::pair<std::filesystem::path, std::optional<std::string>>> written;
 		const auto rollBack = [&] {
@@ -572,7 +574,6 @@ namespace
 		}
 		for (const auto& [path, previous] : written)
 			BaselineManager::SyncCommunityShadersCounterpart(path);
-		auto& catalog = UnifiedPresetCatalog::GetSingleton();
 		catalog.Discover();
 		catalog.ReapplyIfInUse(Util::FileHelpers::SanitizeFileName(target.name));
 		return true;

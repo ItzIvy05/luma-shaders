@@ -229,6 +229,12 @@ try {
 	bool fileCopyFailed = false;
 	size_t sceneFileCount = 0;
 	bool wroteAll = true;
+	// Files the features need beside their exported settings, by their path inside the pack.
+	std::map<std::string, std::filesystem::path> featureFiles;
+	const auto collectFeatureFiles = [&](const std::string& featureName, const json& settings) {
+		if (const auto* feature = Feature::FindFeatureByShortName(featureName))
+			feature->CollectPresetFiles(settings, featureFiles);
+	};
 
 	// Read before any sweep: exporting into the active pack reads its own Forms files as sources.
 	const bool exportForms = info.type != PresetType::Baseline;
@@ -359,6 +365,17 @@ try {
 					{ "coc", config.cocCode } });
 		}
 
+		for (const auto& [fileKey, file] : files)
+			for (const auto* entry : file.entries) {
+				if (entry->deleted)
+					continue;
+				json settings = json::object();
+				if (auto* node = GetOrCreateObjectAtPath(settings, entry->settingPath)) {
+					(*node)[entry->settingKey] = entry->value;
+					collectFeatureFiles(entry->featureShortName, settings);
+				}
+			}
+
 		// In-pack files are claimed across every output before any other source is named.
 		for (const auto& [fileKey, file] : files)
 			std::ranges::for_each(file.entries, reserveInPackSource);
@@ -478,8 +495,17 @@ try {
 		if (!BaselineManager::GetSingleton()->IsValidDocument(*document, path) ||
 			!Util::FileHelpers::WriteJsonAtomically(path, *document, kOverwriteJsonIndent, "preset baseline"))
 			return false;
+		collectFeatureFiles(featureName, settings);
 		BaselineManager::SyncCommunityShadersCounterpart(path);
 	}
+
+	for (const auto& [dest, source] : featureFiles) {
+		if (Util::IsPathWithinDirectory(targetRoot, source))
+			continue;
+		if (!copyPackFile(source, Util::PathHelpers::FromUtf8(dest)))
+			return false;
+	}
+
 	for (const auto& [featureName, disabled] : info.disableAtBoot)
 		manifest[UnifiedPresetCatalog::kDisableAtBootKey][featureName] = disabled;
 

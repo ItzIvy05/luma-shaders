@@ -93,7 +93,8 @@ namespace
 
 	bool CanApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
-		return pack.valid && (pack.hasEffects11 || pack.hasCSPresets || pack.hasBaseline || pack.hasFormEdits) && !UnifiedPresetCatalog::GetSingleton().ConflictsWithActivePack(pack.id);
+		const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		return pack.valid && (pack.hasEffects11 || pack.hasCSPresets || pack.hasBaseline || pack.hasFormEdits) && catalog.IsConflictScanDone() && !catalog.ConflictsWithActivePack(pack.id);
 	}
 
 	void ApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
@@ -780,7 +781,10 @@ void PresetsPageRenderer::RenderDetail()
 					Util::AddTooltip(T("menu.presets.nexus_link_tooltip", "Open this preset's Nexus Mods page."));
 				}
 				PresetCompatibility::DrawWarnings(pack->compat, false);
-				if (catalog.ConflictsWithActivePack(pack->id))
+				if (!catalog.IsConflictScanDone()) {
+					if (pack->valid)
+						Util::Text::WrappedSecondary("%s", T("menu.presets.conflict_checking", "Checking for conflicts..."));
+				} else if (catalog.ConflictsWithActivePack(pack->id))
 					Util::Text::WrappedWarning("%s", T("menu.presets.conflict_active", "Cannot be applied: it sets values the active preset sets differently."));
 				else if (!catalog.IsScenePackEnabled(pack->id) && !catalog.IsBaselineEnabled(pack->id)) {
 					const auto conflicts = catalog.GetConflictingPacks(pack->id);
