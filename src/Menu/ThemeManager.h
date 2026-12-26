@@ -43,7 +43,8 @@ using json = nlohmann::json;
  *       "Scale": 1.0,
  *       "Types": {
  *         "Arrow": { "File": "cursor.png", "HotspotX": 0, "HotspotY": 0 },
- *         "TextInput": { "File": "cursor_text.png", "HotspotX": 8, "HotspotY": 12 }
+ *         // SourceTheme (optional): theme folder to take the image from when this theme's own folder lacks it
+ *         "TextInput": { "File": "cursor_text.png", "HotspotX": 8, "HotspotY": 12, "SourceTheme": "DragonBlood" }
  *       }
  *     },
  *
@@ -208,6 +209,8 @@ public:
 		// UI Layout constants
 		static constexpr float BUTTON_SPACING = 8.0f;
 		static constexpr float OVERLAY_WINDOW_POSITION = 10.0f;
+		static constexpr float OVERLAY_CHIP_PADDING_X = 10.0f;  // Padding inside a one-line overlay chip (1080p baseline)
+		static constexpr float OVERLAY_CHIP_PADDING_Y = 6.0f;
 		static constexpr float FONT_CACHE_EPSILON = 0.01f;
 		static constexpr float CURSOR_POSITION_PADDING = 14.0f;
 		static constexpr float SEPARATOR_THICKNESS = 3.0f;
