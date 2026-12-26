@@ -17,13 +17,15 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Skylighting::Settings,
 	MaxZenith,
 	MinDiffuseVisibility,
-	MinSpecularVisibility)
+	MinSpecularVisibility,
+	OcclusionUpdateInterval)
 
 void Skylighting::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	// A negative or non-finite zenith turns the probe sample disc radius into NaN
 	settings.MaxZenith = std::isfinite(settings.MaxZenith) ? std::clamp(settings.MaxZenith, 0.0f, std::numbers::pi_v<float> / 2.0f) : Settings{}.MaxZenith;
+	settings.OcclusionUpdateInterval = Util::ClampFinite(settings.OcclusionUpdateInterval, Settings{}.OcclusionUpdateInterval, 0.f, 100.f);
 }
 
 void Skylighting::SaveSettings(json& o_json)
@@ -113,10 +115,11 @@ void Skylighting::ReleaseProbeVolumes()
 {
 	if (!texProbeArray)
 		return;
-	ID3D11ShaderResourceView* nullViews[2] = {};
+	ID3D11ShaderResourceView* nullViews[4] = {};
 	auto context = globals::d3d::context;
 	context->PSSetShaderResources(50, 2, nullViews);
 	context->PSSetShaderResources(53, 1, nullViews);
+	context->VSSetShaderResources(50, 4, nullViews);
 	for (auto** volume : { &texProbeArray, &texAccumFramesArray, &texProbeCoverage, &texShadowBitmask, &texShadowVisibility }) {
 		delete *volume;
 		*volume = nullptr;
@@ -150,6 +153,8 @@ void Skylighting::ResetSkylighting()
 
 	// Grid bottom is stale until the next in-world buffer update, so don't cull this frame
 	probeGridBottomZ = -FLT_MAX;
+	haveLastOccCell = false;
+	occlusionConvergedFrames = 0;
 	queuedResetSkylighting = false;
 }
 
@@ -170,6 +175,12 @@ void Skylighting::DrawSettings()
 	ImGui::SliderAngle(T(TKEY("max_zenith"), "Max Zenith Angle"), &settings.MaxZenith, 0, 90, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("max_zenith_tooltip"), "Smaller angles creates more focused top-down shadow."));
+
+	ImGui::Separator();
+
+	ImGui::SliderFloat(T(TKEY("occlusion_update_interval"), "Occlusion Update Interval"), &settings.OcclusionUpdateInterval, 0.f, 100.f, "%.0f ms", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextWrapped("%s", T(TKEY("occlusion_update_interval_tooltip"), "Minimum time between occlusion height map renders. The height map is the largest source of utility draw calls, so raising this lowers CPU and GPU cost in geometry-dense areas. 0 renders it every frame. Rendering also pauses once the camera has stayed in one probe cell long enough for skylighting to settle, since only static geometry is captured."));
 }
 
 void Skylighting::SetupResources()
@@ -208,6 +219,17 @@ void Skylighting::SetupResources()
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, comparisonSampler.put()));
 		Util::SetResourceName(comparisonSampler.get(), "Skylighting::ComparisonSampler");
+
+		D3D11_SAMPLER_DESC wrapDesc = {};
+		wrapDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		wrapDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.MaxAnisotropy = 1;
+		wrapDesc.MinLOD = 0;
+		wrapDesc.MaxLOD = D3D11_FLOAT32_MAX;
+		DX::ThrowIfFailed(device->CreateSamplerState(&wrapDesc, linearWrapSampler.put()));
+		Util::SetResourceName(linearWrapSampler.get(), "Skylighting::LinearWrapSampler");
 	}
 
 	CompileComputeShaders();
@@ -246,6 +268,44 @@ void Skylighting::CompileComputeShaders()
 	}
 }
 
+float3 Skylighting::GetProbeCellSize() const
+{
+	return {
+		occlusionDistance / probeArrayDims[0],
+		occlusionDistance / probeArrayDims[1],
+		occlusionDistance * .5f / probeArrayDims[2]
+	};
+}
+
+float3 Skylighting::GetProbeCellID(const float3& a_eyePos) const
+{
+	const auto cellID = a_eyePos / GetProbeCellSize();
+	return { round(cellID.x), round(cellID.y), round(cellID.z) };
+}
+
+Skylighting::SkylightingCB Skylighting::BuildBufferData(const float3& a_eyePos) const
+{
+	const auto cellID = GetProbeCellID(a_eyePos);
+
+	return {
+		.OcclusionViewProj = OcclusionTransform,
+		.ZenithViewProj = ZenithTransform,
+		.OcclusionSHBasis4Pi = OcclusionSHBasis4Pi,
+		.PosOffset = cellID * GetProbeCellSize() - a_eyePos,
+		.ArrayOrigin = {
+			((int)cellID.x - probeArrayDims[0] / 2) % probeArrayDims[0],
+			((int)cellID.y - probeArrayDims[1] / 2) % probeArrayDims[1],
+			((int)cellID.z - probeArrayDims[2] / 2) % probeArrayDims[2] },
+		// A pending capture was taken from this frame's eye
+		.ZenithOffset = zenithEyePending ? float3{} : a_eyePos - zenithEyePos,
+		// False once Skylighting is switched off live: its capture is no longer bound for the shaders that read it
+		.ZenithValid = loaded && (zenithValid || zenithEyePending),
+		.MinDiffuseVisibility = settings.MinDiffuseVisibility,
+		.MinSpecularVisibility = settings.MinSpecularVisibility,
+		.AccumulateOcclusion = occlusionCaptured
+	};
+}
+
 Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 {
 	if (!a_inWorld)
@@ -265,34 +325,16 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		zenithEyePending = false;
 	}
 
-	float3 cellSize = {
-		occlusionDistance / probeArrayDims[0],
-		occlusionDistance / probeArrayDims[1],
-		occlusionDistance * .5f / probeArrayDims[2]
-	};
-	auto cellID = eyePos / cellSize;
-	cellID = { round(cellID.x), round(cellID.y), round(cellID.z) };
-	auto cellOrigin = cellID * cellSize;
-	probeGridBottomZ = cellOrigin.z - cellSize.z * probeArrayDims[2] * .5f;
-	float3 cellIDDiff = prevCellID - cellID;
+	const auto cellID = GetProbeCellID(eyePos);
+	probeGridBottomZ = (cellID.z - probeArrayDims[2] * .5f) * GetProbeCellSize().z;
+	const float3 cellIDDiff = prevCellID - cellID;
 	prevCellID = cellID;
 
-	return {
-		.OcclusionViewProj = OcclusionTransform,
-		.ZenithViewProj = ZenithTransform,
-		.OcclusionSHBasis4Pi = OcclusionSHBasis4Pi,
-		.PosOffset = cellOrigin - eyePos,
-		.ArrayOrigin = {
-			((int)cellID.x - probeArrayDims[0] / 2) % probeArrayDims[0],
-			((int)cellID.y - probeArrayDims[1] / 2) % probeArrayDims[1],
-			((int)cellID.z - probeArrayDims[2] / 2) % probeArrayDims[2] },
-		.ValidMargin = { (int)cellIDDiff.x, (int)cellIDDiff.y, (int)cellIDDiff.z },
-		.ZenithOffset = eyePos - zenithEyePos,
-		.ZenithValid = zenithValid,
-		.MinDiffuseVisibility = settings.MinDiffuseVisibility,
-		.MinSpecularVisibility = settings.MinSpecularVisibility,
-		.AccumulateOcclusion = !zenithFrame
-	};
+	auto data = BuildBufferData(eyePos);
+	data.ValidMargin[0] = (int)cellIDDiff.x;
+	data.ValidMargin[1] = (int)cellIDDiff.y;
+	data.ValidMargin[2] = (int)cellIDDiff.z;
+	return data;
 }
 
 void Skylighting::Prepass()
@@ -592,9 +634,44 @@ void Skylighting::SetViewFrustum::thunk(RE::NiCamera* a_camera, RE::NiFrustum* a
 	func(a_camera, a_frustum);
 }
 
+bool Skylighting::ShouldRenderOcclusion()
+{
+	const auto now = std::chrono::steady_clock::now();
+
+	if (queuedResetSkylighting) {
+		haveLastOccCell = false;
+		occlusionConvergedFrames = 0;
+		lastUpdateTimer = now;
+		return true;
+	}
+
+	if (settings.OcclusionUpdateInterval > 0.f) {
+		const float elapsedMs = std::chrono::duration<float, std::milli>(now - lastUpdateTimer).count();
+		if (elapsedMs < settings.OcclusionUpdateInterval)
+			return false;
+	}
+
+	const auto eyePos = Util::GetEyePosition();
+	const auto cellID = GetProbeCellID({ eyePos.x, eyePos.y, eyePos.z });
+
+	if (haveLastOccCell && cellID.x == lastOccCell.x && cellID.y == lastOccCell.y && cellID.z == lastOccCell.z) {
+		if (occlusionConvergedFrames >= OcclusionConvergenceFrames)
+			return false;
+		occlusionConvergedFrames++;
+	} else {
+		lastOccCell = cellID;
+		haveLastOccCell = true;
+		occlusionConvergedFrames = 0;
+	}
+
+	lastUpdateTimer = now;
+	return true;
+}
+
 void Skylighting::RenderOcclusion()
 {
 	ZoneScopedS(8);
+	occlusionCaptured = false;
 	auto shaderCache = globals::shaderCache;
 	auto state = globals::state;
 	auto renderer = globals::game::renderer;
@@ -639,7 +716,7 @@ void Skylighting::RenderOcclusion()
 				state->EndPerfEvent();
 			}
 
-			{
+			if (ShouldRenderOcclusion()) {
 				TracyD3D11Zone(globals::state->tracyCtx, "Skylighting Mask");
 				state->BeginPerfEvent("Skylighting Mask");
 
@@ -648,6 +725,8 @@ void Skylighting::RenderOcclusion()
 
 				frameCount++;
 				zenithFrame = frameCount % ZENITH_INTERVAL == 0;
+				if (zenithFrame && occlusionConvergedFrames > 0)
+					occlusionConvergedFrames--;
 
 				auto& precipitation = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPRECIPITATION_OCCLUSION_MAP];
 				RE::BSGraphics::DepthStencilData precipitationCopy = precipitation;
@@ -728,6 +807,7 @@ void Skylighting::RenderOcclusion()
 					const auto basis = SphericalHarmonics::Scale(SphericalHarmonics::Evaluate(-PrecipitationShaderDirectionF), 4.0f * std::numbers::pi_v<float>);  // 4 pi from Monte Carlo
 					OcclusionSHBasis4Pi = float4{ basis.c0, basis.c1[0], basis.c1[1], basis.c1[2] };
 					OcclusionTransform = projection;
+					occlusionCaptured = true;
 				}
 
 				delete rain;

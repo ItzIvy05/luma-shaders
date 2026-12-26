@@ -53,6 +53,7 @@ public:
 		float MaxZenith = 3.1415926f / 2.f;  // 90 deg
 		float MinDiffuseVisibility = 0.1f;
 		float MinSpecularVisibility = 0.1f;
+		float OcclusionUpdateInterval = 33.f;
 	} settings;
 
 	struct SkylightingCB
@@ -72,7 +73,7 @@ public:
 
 		float MinDiffuseVisibility;
 		float MinSpecularVisibility;
-		uint AccumulateOcclusion;  // 0 on zenith frames, whose capture is not a sky visibility sample
+		uint AccumulateOcclusion;  // 1 only on the frame of a new occlusion capture; zenith captures are not sky visibility samples
 		uint _pad2;
 	};
 	static_assert(sizeof(SkylightingCB) % 16 == 0);
@@ -84,7 +85,20 @@ public:
 	 */
 	SkylightingCB GetCommonBufferData(bool a_inWorld);
 
+	/**
+	 * @brief Builds the data for sampling the probes at any point in the frame, without advancing the probe grid.
+	 * @param a_eyePos World position that sampled positions are relative to.
+	 * @return Populated SkylightingCB structure with a zero ValidMargin.
+	 */
+	SkylightingCB BuildBufferData(const float3& a_eyePos) const;
+
+	/** @brief Returns the world size of one probe cell. */
+	float3 GetProbeCellSize() const;
+	/** @brief Returns the grid cell the probe volume is centred on for an eye position. */
+	float3 GetProbeCellID(const float3& a_eyePos) const;
+
 	winrt::com_ptr<ID3D11SamplerState> comparisonSampler = nullptr;
+	winrt::com_ptr<ID3D11SamplerState> linearWrapSampler = nullptr;
 
 	Texture2D* texOcclusion = nullptr;
 	Texture2D* texZenithOcclusion = nullptr;
@@ -129,6 +143,15 @@ public:
 	bool zenithFrame = false;
 	// The capture is relative to the main camera, whose eye is only current in the next in-world buffer update.
 	bool zenithEyePending = false;
+	bool occlusionCaptured = false;
+
+	static constexpr uint OcclusionConvergenceFrames = 64;
+	float3 lastOccCell = { 0, 0, 0 };
+	bool haveLastOccCell = false;
+	uint occlusionConvergedFrames = 0;
+
+	/** @brief Returns whether the occlusion height map needs re-rendering this frame. */
+	bool ShouldRenderOcclusion();
 
 	/** @brief Clears the accumulation frames array to force a full rebuild of skylighting probes. */
 	void ResetSkylighting();
@@ -143,7 +166,7 @@ public:
 	void BindProbeVolumes();
 	void CaptureShadowCascadeSRV();
 
-	std::chrono::time_point<std::chrono::system_clock> lastUpdateTimer = std::chrono::system_clock::now();
+	std::chrono::steady_clock::time_point lastUpdateTimer = std::chrono::steady_clock::now();
 
 	//////////////////////////////////////////////////////////////////////////////////
 
