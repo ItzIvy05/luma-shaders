@@ -1152,6 +1152,7 @@ bool Effects11::RenderTonemap(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_out
 	// Only report replacement after the effect chain actually wrote the output.
 	if (effectManager.ExecuteEffects(renderTargets[a_input], renderTargets[a_output])) {
 		tonemapReplacedFrame = globals::state->frameCount;
+		tonemappedLastImage = true;
 		return true;
 	}
 	return false;

@@ -842,6 +842,11 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 
 	func(This, RenderFlags);
 
+	if (globals::state->inWorld) {
+		globals::game::worldFrameBufferCached = globals::game::frameBufferCached;
+		globals::game::worldFrameBufferFrame = globals::state->frameCount;
+	}
+
 	deferred->EndDeferred();
 
 	// Copy depth from before water, unless DeferredPasses already did
@@ -872,10 +877,10 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 
 void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 {
-	auto* const state = globals::state;
-	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	auto& permutationData = globals::state->permutationData;
+	permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	func(a1, a2);
-	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 }
 
 void Deferred::Hooks::Renderer_ResetState::thunk(void* This)

@@ -1281,7 +1281,7 @@ void Effect::UpdateExternBindings()
 	if (externBindings.empty())
 		return;
 
-	auto& fb = globals::game::frameBufferCached;
+	auto& fb = globals::game::GetWorldFrameBuffer();
 	auto invView = fb.GetCameraViewInverse();
 	auto wvp = fb.GetCameraViewProj();
 	auto invWvp = fb.GetCameraViewProjInverse();

@@ -89,7 +89,7 @@ void ENBEffectPrePass::UpdateEffectVariables()
 	if (sky && sky->sun && sky->sun->light) {
 		const float visibility = Util::GetSunVisibility(sky->sun);
 		const auto direction = globals::features::skySync.GetCelestialDirection(sky, SkySync::Caster::Sun);
-		const auto view = globals::game::frameBufferCached.GetCameraView().Transpose();
+		const auto view = globals::game::GetWorldFrameBuffer().GetCameraView().Transpose();
 		const auto viewDirection = DirectX::SimpleMath::Vector4::Transform(DirectX::SimpleMath::Vector4(direction.x, direction.y, direction.z, 0.0f), view);
 		sunDirection = { viewDirection.x, viewDirection.y, viewDirection.z, visibility };
 		const auto& diffuse = sky->sun->light->GetLightRuntimeData().diffuse;

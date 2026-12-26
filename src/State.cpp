@@ -408,6 +408,7 @@ void State::SetPostProcessingFallback(bool fallback)
 
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
+	globals::features::effects11.ClearTonemappedImage();
 	if (GetTonemapOwner() != TonemapOwner::kEffects11)
 		return false;
 
@@ -646,6 +647,9 @@ void State::Load(bool a_allowReload)
 		}
 	}
 	json settings = defaultSettings;
+	// The locale captured at startup is not a saved user preference.
+	if (auto general = settings.find("General"); general != settings.end() && general->is_object())
+		general->erase("Language");
 
 	// Step 2: Read the user's config
 	json userSettings = json::object();
@@ -996,7 +1000,7 @@ void State::LoadFromJson(nlohmann::json& settings)
 			// No saved language preference — auto-detect from system locale on first launch
 			auto* i18n = I18n::GetSingleton();
 			auto detected = i18n->DetectSystemLocale();
-			if (detected != "en" && detected != i18n->GetCurrentLocale()) {
+			if (detected != i18n->GetCurrentLocale()) {
 				i18n->SetLocale(detected);
 				logger::info("[I18n] Auto-detected system locale: '{}'", detected);
 			}
@@ -1695,7 +1699,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 
 		// Menu frames reach this while a load has the sun light torn down; a zero direction would normalize to NaN in shaders.
 		data.DirLightDirection = { 0.0f, 0.0f, 1.0f, 0.0f };
-		const auto* sunLight = shaderManager->shadowSceneNode[0]->GetRuntimeData().sunLight;
+		const auto* sunLight = isLoadingMenuOpen ? nullptr : shaderManager->shadowSceneNode[0]->GetRuntimeData().sunLight;
 		if (auto* dirLight = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr) {
 			auto& lightRuntimeData = dirLight->GetLightRuntimeData();
 			lighting.directionalLight = dirLight;
