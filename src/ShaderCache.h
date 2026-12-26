@@ -810,9 +810,18 @@ namespace SIE
 			TruePbr = 9,
 		};
 
+		/** @brief Decodes the grass technique from a Grass shader descriptor. */
+		static constexpr GrassShaderTechniques GetGrassTechnique(uint32_t a_descriptor)
+		{
+			return static_cast<GrassShaderTechniques>(a_descriptor & 0b1111);
+		}
+
 		enum class GrassShaderFlags
 		{
 			AlphaTest = 0x10000,
+			SimpleShading = 0x20000,
+			PbrNoFuzz = 0x40000,
+			PbrNoDisplacement = 0x80000,
 		};
 
 		enum class ParticleShaderTechniques
@@ -991,6 +1000,8 @@ namespace SIE
 		std::stop_source ssource;
 		std::mutex vertexShadersMutex;
 		std::mutex pixelShadersMutex;
+		// Bumped under the shader mutexes on every insert, replace and erase; per-thread lookup caches trust an entry only while its epoch matches.
+		std::atomic<uint64_t> shaderMapEpoch{ 1 };
 		std::mutex computeShadersMutex;
 		CompilationSet compilationSet;
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};
