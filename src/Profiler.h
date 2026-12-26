@@ -136,6 +136,20 @@ public:
 	/** @brief Ends the current timing pass and records the CPU/GPU timestamps. */
 	void EndPass();
 
+	/** @brief Times a pass for the lifetime of the object. */
+	class ScopedPass
+	{
+	public:
+		ScopedPass(Profiler& a_profiler, std::string_view a_name) :
+			profiler(a_profiler) { profiler.BeginPass(a_name); }
+		~ScopedPass() { profiler.EndPass(); }
+		ScopedPass(const ScopedPass&) = delete;
+		ScopedPass& operator=(const ScopedPass&) = delete;
+
+	private:
+		Profiler& profiler;
+	};
+
 	/**
 	 * @brief Records a zero sample for a pass skipped on purpose this frame, so its row reads 0 instead of its last cost.
 	 * @param name Pass identifier, as given to BeginPass. Ignored if that pass began this frame or has no row yet.
