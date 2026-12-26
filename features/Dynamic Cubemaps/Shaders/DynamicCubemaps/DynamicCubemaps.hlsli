@@ -66,7 +66,10 @@ namespace DynamicCubemaps
 				if (SharedData::iblSettings.DALCMode >= 2) {
 					// Mode 2/3: DALC-normalized env scaled by DALCAmount + sky overlay
 					float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(SampColorSampler, R, 15));
-					envSpecular = ColorManagement::SceneToLinear((envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular) * SharedData::iblSettings.DALCAmount;
+					float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
+					if (SharedData::InInterior)
+						envRadiance = max(envRadiance, envSample);
+					envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 					skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
 #			if defined(SKYLIGHTING)
 					envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
@@ -96,9 +99,9 @@ namespace DynamicCubemaps
 				// Fallback without IBL: normalize-by-luminance with DALC
 #		if defined(SKYLIGHTING)
 				if (SharedData::InInterior) {
-					float3 specularIrradiance = EnvTexture.SampleLevel(SampColorSampler, R, level);
+					float3 envSample = EnvTexture.SampleLevel(SampColorSampler, R, level);
 					float specularIrradianceLuminance = Color::RGBToLuminance(EnvTexture.SampleLevel(SampColorSampler, R, 15));
-					specularIrradiance = (specularIrradiance / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+					float3 specularIrradiance = max((envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular, envSample);
 					finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 				} else {
 					float3 specularIrradianceReflections = 0.0;
@@ -119,9 +122,11 @@ namespace DynamicCubemaps
 					finalIrradiance = lerp(specularIrradiance, specularIrradianceReflections, skylightingSpecular);
 				}
 #		else
-				float3 specularIrradiance = EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level);
+				float3 envSample = EnvReflectionsTexture.SampleLevel(SampColorSampler, R, level);
 				float specularIrradianceLuminance = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(SampColorSampler, R, 15));
-				specularIrradiance = (specularIrradiance / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+				float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+				if (SharedData::InInterior)
+					specularIrradiance = max(specularIrradiance, envSample);
 				finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #		endif
 			}

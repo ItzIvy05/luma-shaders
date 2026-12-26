@@ -76,23 +76,30 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 {
 	const int2 maxCoord = int2(SharedData::BufferDim.xy) - 1;
 	const float centerDepth = SharedData::GetScreenDepth(DepthTexture[pixCoord]);
-	float4 sum = 0.0;
+	float3 light = 0.0;
+	float occlusion = 0.0;
 	ambient = 0.0;
+	float lightWeight = 0.0;
 	float totalWeight = 0.0;
-	[unroll] for (int y = -3; y <= 3; y += 3)
+	[unroll] for (int y = -6; y <= 6; y += 3)
 	{
-		[unroll] for (int x = -3; x <= 3; x += 3)
+		[unroll] for (int x = -6; x <= 6; x += 3)
 		{
 			const int2 tap = clamp(int2(pixCoord) + int2(x, y), 0, maxCoord);
 			const float difference = abs(SharedData::GetScreenDepth(DepthTexture[tap]) - centerDepth) / max(centerDepth * 0.01, 1.0);
 			const float weight = exp2(-difference * difference) * (IsSkinMask(MasksTexture[tap].xy) ? 1.0 : 0.05);
-			sum += RcTexture[tap] * weight;
-			ambient += RcAmbientTexture[tap] * weight;
-			totalWeight += weight;
+			const float4 rc = RcTexture[tap];
+			light += rc.rgb * weight;
+			lightWeight += weight;
+			if (abs(x) <= 3 && abs(y) <= 3) {
+				occlusion += rc.a * weight;
+				ambient += RcAmbientTexture[tap] * weight;
+				totalWeight += weight;
+			}
 		}
 	}
 	ambient /= max(totalWeight, EPSILON_DIVISION);
-	return sum / max(totalWeight, EPSILON_DIVISION);
+	return float4(light / max(lightWeight, EPSILON_DIVISION), occlusion / max(totalWeight, EPSILON_DIVISION));
 }
 #endif
 
@@ -198,7 +205,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			ambientVisibility = min(1.0, (replaceAmbient ? tracedVisibility : MultiBounceAO(linAlbedo, tracedVisibility)) * (tracedAmbient / tracedLuminance));
 		}
 		if (replaceAmbient)
-			ambientVisibility *= SharedData::radianceCascadesSettings.AmbientKept;
+			ambientVisibility *= SharedData::GetAmbientKept(positionWS.xyz);
 
 		// The ambient's share of the diffuse target is its luminance (Masks.z) over the target's, split off with the target's own colour so no chroma is left behind as direct light.
 		const float diffuseLuma = Color::RGBToYCoCg(diffuseColor).x;
@@ -252,7 +259,10 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			if (SharedData::iblSettings.DALCMode >= 2) {
 				// Mode 2/3: DALC-normalized env scaled by DALCAmount + sky overlay
 				float envLum = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
-				envSpecular = ColorManagement::SceneToLinear((envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular) * SharedData::iblSettings.DALCAmount;
+				float3 envRadiance = (envSample / max(envLum, 0.001)) * directionalAmbientColorSpecular;
+				if (SharedData::InInterior)
+					envRadiance = max(envRadiance, envSample);
+				envSpecular = ColorManagement::SceneToLinear(envRadiance) * SharedData::iblSettings.DALCAmount;
 				skySpecular = ColorManagement::SceneToLinear(max(0, fullSample - envSample)) * SharedData::iblSettings.SkyIBLScale;
 #		if defined(SKYLIGHTING)
 				envSpecular *= (SharedData::iblSettings.DALCMode == 3) ? skylightingVisibility : 1.0;
@@ -281,9 +291,9 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 		{
 			// Fallback without IBL: normalize-by-luminance with DALC
 #	if defined(INTERIOR)
-			float3 specularIrradiance = EnvTexture.SampleLevel(LinearSampler, R, level);
+			float3 envSample = EnvTexture.SampleLevel(LinearSampler, R, level);
 			float specularIrradianceLuminance = Color::RGBToLuminance(EnvTexture.SampleLevel(LinearSampler, R, 15));
-			specularIrradiance = (specularIrradiance / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+			float3 specularIrradiance = max((envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular, envSample);
 			finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #	elif defined(SKYLIGHTING)
 			float3 specularIrradianceReflections = 0.0;
@@ -303,9 +313,11 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			}
 			finalIrradiance = lerp(specularIrradiance, specularIrradianceReflections, skylightingSpecular);
 #	else
-			float3 specularIrradiance = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
+			float3 envSample = EnvReflectionsTexture.SampleLevel(LinearSampler, R, level);
 			float specularIrradianceLuminance = Color::RGBToLuminance(EnvReflectionsTexture.SampleLevel(LinearSampler, R, 15));
-			specularIrradiance = (specularIrradiance / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+			float3 specularIrradiance = (envSample / max(specularIrradianceLuminance, 0.001)) * directionalAmbientColorSpecular;
+			if (SharedData::InInterior)
+				specularIrradiance = max(specularIrradiance, envSample);
 			finalIrradiance = ColorManagement::SceneToLinear(specularIrradiance);
 #	endif
 		}
@@ -315,7 +327,7 @@ float4 SampleRcSkin(uint2 pixCoord, out float3 ambient)
 			finalIrradiance *= GetSpecularOcclusionFromAmbientOcclusion(saturate(dot(normalWS, V)), ao, roughness);
 #		if defined(INTERIOR)
 		// metals have no diffuse albedo: the gathered light reaches them through their reflectance, in place of the same share of the ambient
-		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::radianceCascadesSettings.AmbientKept + rc.rgb);
+		finalIrradiance = max(finalIrradiance, finalIrradiance * SharedData::GetAmbientKept(positionWS.xyz) + rc.rgb);
 #		endif
 #	endif
 

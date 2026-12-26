@@ -563,6 +563,15 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float2 screenPo
 	}
 #		endif
 
+#		if defined(SOFT) && defined(TEXTURE) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL) && !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV)
+	// Plain soft particles (smoke, steam) get no bounce light, so in shade they kept the sky's pure blue while the
+	// surfaces around them read neutral. Use only the ambient's brightness, as the unlit soft particle branch does.
+	{
+		const uint greyscaleFlags = Permutation::EffectFlags::GrayscaleToColor | Permutation::EffectFlags::GrayscaleToAlpha | Permutation::EffectFlags::IgnoreTexAlpha;
+		if ((Permutation::PixelShaderDescriptor & greyscaleFlags) == 0)
+			ambientColor = Color::RGBToLuminance(ambientColor).xxx;
+	}
+#		endif
 	float3 color = dirColor + ambientColor;
 
 #		if defined(LIGHT_LIMIT_FIX)
@@ -624,10 +633,19 @@ float GetViewRayShadow(float3 worldPosition, float2 screenPosition, float depth)
 	return shadow;
 }
 
-/** @brief Scene light with the view-ray shadowed share of the directional light removed; unshadowed, it equals sceneLight. */
+/** @brief Scene light with the view-ray and shadow-map shadowed share of the directional light removed and the sky share occluded by Skylighting; unshadowed and unoccluded, it equals sceneLight. */
 float3 GetShadowedSceneLight(float3 sceneLight, float3 worldPosition, float2 screenPosition, float depth, inout float shadowVariance)
 {
 	float shadow = GetViewRayShadow(worldPosition, screenPosition, depth);
+
+#		if defined(VOLUMETRIC_SHADOWS)
+	if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && ShadowSampling::HasDirectionalShadows()) {
+		const float3 viewDirection = normalize(worldPosition);
+		const float mapRayLength = min(Permutation::EffectRadius * 0.2, 256.0);
+		float unusedSurfaceShadow;
+		shadow *= VolumetricShadows::GetVSMShadow3D(worldPosition - viewDirection * mapRayLength, worldPosition + viewDirection * mapRayLength, Random::InterleavedGradientNoise(screenPosition, SharedData::FrameCount), 4, unusedSurfaceShadow);
+	}
+#		endif
 
 	shadowVariance = 1.0 - sqrt(saturate(fwidth(shadow)));
 
@@ -643,7 +661,23 @@ float3 GetShadowedSceneLight(float3 sceneLight, float3 worldPosition, float2 scr
 		sunlightTransmission *= PhysSky::SampleDirLightTr(SampDepthSampler);
 #		endif
 
-	return max(sceneLight - ShadowSampling::GetDirectionalLighting() * (1.0 - sunlightTransmission), 0.0);
+	const float3 dirLight = ShadowSampling::GetDirectionalLighting();
+	float3 skyLight = max(sceneLight - dirLight, 0.0);
+
+#		if defined(SKYLIGHTING)
+	if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) && !SharedData::InInterior) {
+		sh2 skylightingSH = Skylighting::SampleNoBias(worldPosition);
+		const float skyVisibility = Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(worldPosition));
+#			if defined(IBL)
+		if (SharedData::iblSettings.EnableIBL)
+			skyLight = ImageBasedLighting::GetDiffuseIBLOccluded(ShadowSampling::GetRawAmbientLighting(), ShadowSampling::ImageBasedLightingNormal, skyVisibility, worldPosition);
+		else
+#			endif
+			skyLight = ColorManagement::SceneColor::ScaleByLinear(skyLight, skyVisibility);
+	}
+#		endif
+
+	return max(skyLight + dirLight * sunlightTransmission, 0.0);
 }
 #	endif
 
@@ -780,6 +814,13 @@ PS_OUTPUT main(PS_INPUT input)
 #	endif
 
 	baseColor = baseColorMul * baseColor;
+#	if defined(LIGHTING) && defined(SOFT) && defined(VC) && defined(TEXTURE) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL) && !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV)
+	// Lit smoke keeps a warm tint (near the fire), but its cool end tint (vanilla smoke ages to pale cyan) reads as
+	// blue in shade, so a cool tint becomes the grey of equal brightness.
+	if ((Permutation::PixelShaderDescriptor & (Permutation::EffectFlags::GrayscaleToColor | Permutation::EffectFlags::GrayscaleToAlpha | Permutation::EffectFlags::IgnoreTexAlpha)) == 0 &&
+		max(baseColor.y, baseColor.z) > baseColor.x)
+		baseColor.xyz = Color::RGBToLuminance(baseColor.xyz).xxx;
+#	endif
 	baseColor.w *= softMul;
 
 #	if defined(SOFT) && !(defined(FALLOFF) && defined(MULTBLEND))
@@ -855,6 +896,14 @@ PS_OUTPUT main(PS_INPUT input)
 	if (alpha * fogMul.w - AlphaTestRefRS < 0) {
 		discard;
 	}
+
+#		if !defined(DEFERRED)
+	// Blends to nothing, so skip the lighting. Returning instead of discarding keeps any depth write.
+	[branch] if (alpha == 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SourceAlphaBlend))
+	{
+		return psout;
+	}
+#		endif
 #	endif
 
 	float3 viewPosition = mul(FrameBuffer::CameraView, float4(input.WorldPosition.xyz, 1)).xyz;
@@ -934,11 +983,10 @@ PS_OUTPUT main(PS_INPUT input)
 		const float3 shadowedLight = GetShadowedSceneLight(sceneLight, input.WorldPosition.xyz, input.Position.xy, depth, shadowVariance);
 #		if defined(PHYSICAL_SKY)
 		if (SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics)
-			lightColor = baseColor.xyz * shadowedLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI;
+			lightColor = baseColor.xyz * Color::RGBToLuminance(shadowedLight) * SharedData::physSkyData.skyStaticsBrightness / Math::PI;
 		else
 #		endif
-			// Authored colours keep their hue: a per-channel ratio would tint them opposite a coloured light
-			lightColor *= Color::RGBToLuminance(shadowedLight) / max(Color::RGBToLuminance(sceneLight), EPSILON_DIVISION) * GetAuthoredColorScale(sceneLight);
+			lightColor = baseColor.xyz * Color::RGBToLuminance(propertyColor) * Color::RGBToLuminance(shadowedLight) / max(Color::RGBToLuminance(sceneLight), EPSILON_DIVISION) * GetAuthoredColorScale(sceneLight);
 	}
 #	endif
 
