@@ -510,6 +510,8 @@ bool UnifiedWater::LoadOrderChanged(uint64_t& hash)
 	}
 
 	addBytes(reinterpret_cast<const unsigned char*>(Plugin::VERSION.string().c_str()));
+	// Raise when the cache builder changes, so caches from an older builder are made again
+	addBytes(reinterpret_cast<const unsigned char*>("cache-2"));
 
 	// Data/ root is subject to a persistent external lock while the game runs (writes
 	// fail with ERROR_SHARING_VIOLATION for the whole session). Our plugin's own
