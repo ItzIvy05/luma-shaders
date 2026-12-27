@@ -71,6 +71,7 @@ public:
 	std::uint64_t raymarchFailureGeneration = 0;            ///< Compile failure generation at which failed variants were last retried.
 
 	Texture2D* screenSpaceShadowsTexture = nullptr;
+	bool shadowTextureIsWhite = false;  ///< True while the texture holds only the clear value, so idle frames skip the clear.
 
 	/** @brief Creates the raymarch constant buffer, point border sampler, and shadow output texture. */
 	virtual void SetupResources() override;
@@ -90,7 +91,7 @@ public:
 	 */
 	ID3D11ComputeShader* GetComputeRaymarch();
 
-	/** @brief Clears the shadow texture and dispatches shadow ray marching if conditions are met. Runs after every feature's Prepass. */
+	/** @brief Clears the shadow texture unless it is already clear, and dispatches shadow ray marching if conditions are met. Runs after every feature's Prepass. */
 	virtual void PostPrepass() override;
 
 	virtual void LoadSettings(json& o_json) override;

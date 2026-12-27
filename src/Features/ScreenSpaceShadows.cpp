@@ -247,15 +247,20 @@ void ScreenSpaceShadows::PostPrepass()
 {
 	auto context = globals::d3d::context;
 
-	float white[4] = { 1, 1, 1, 1 };
-	globals::profiler->BeginPass("ScreenSpaceShadows::Clear");
-	context->ClearUnorderedAccessViewFloat(screenSpaceShadowsTexture->uav.get(), white);
-	globals::profiler->EndPass();
+	auto sky = globals::game::sky;
+	const bool drawShadows = sky && bendSettings.Enable && sky->mode.get() == RE::Sky::Mode::kFull;
 
-	if (auto sky = globals::game::sky)
-		if (bendSettings.Enable && sky->mode.get() == RE::Sky::Mode::kFull) {
-			DrawShadows();
-		}
+	if (drawShadows || !shadowTextureIsWhite) {
+		float white[4] = { 1, 1, 1, 1 };
+		globals::profiler->BeginPass("ScreenSpaceShadows::Clear");
+		context->ClearUnorderedAccessViewFloat(screenSpaceShadowsTexture->uav.get(), white);
+		globals::profiler->EndPass();
+	}
+
+	if (drawShadows) {
+		DrawShadows();
+	}
+	shadowTextureIsWhite = !drawShadows;
 
 	auto view = screenSpaceShadowsTexture->srv.get();
 	context->PSSetShaderResources(45, 1, &view);
@@ -329,6 +334,7 @@ void ScreenSpaceShadows::SetupResources()
 		screenSpaceShadowsTexture = new Texture2D(texDesc, "SSS::ShadowTexture");
 		screenSpaceShadowsTexture->CreateSRV(srvDesc);
 		screenSpaceShadowsTexture->CreateUAV(uavDesc);
+		shadowTextureIsWhite = false;
 	}
 }
 #undef I18N_KEY_PREFIX
