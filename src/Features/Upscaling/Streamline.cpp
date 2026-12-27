@@ -358,14 +358,14 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport)
 	auto& upscaling = globals::features::upscaling;
 	auto jitter = upscaling.jitter;
 	slConstants.jitterOffset = { -jitter.x, -jitter.y };
-	slConstants.reset = globals::state->ShouldResetHistory() ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	slConstants.reset = upscaling.resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
 	slConstants.mvecScale = { 1.0f, 1.0f };
 	slConstants.motionVectors3D = sl::Boolean::eFalse;
 	slConstants.motionVectorsInvalidValue = FLT_MIN;
 	slConstants.orthographicProjection = sl::Boolean::eFalse;
-	// EncodeTexturesCS dilates the motion vectors (fading out close to the camera), so DLSS must not dilate them again.
-	slConstants.motionVectorsDilated = sl::Boolean::eTrue;
+	// The motion vectors are the game's own at render resolution, and DLSS dilates those itself.
+	slConstants.motionVectorsDilated = sl::Boolean::eFalse;
 	slConstants.motionVectorsJittered = sl::Boolean::eFalse;
 
 	if (SL_FAILED(res, slSetConstants(slConstants, *frameToken, p_viewport))) {
@@ -471,8 +471,8 @@ void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width)
 	} else {
 		dlssOptions.dlaaPreset = sl::DLSSPreset::ePresetJ;
 		dlssOptions.ultraQualityPreset = sl::DLSSPreset::ePresetJ;
-		dlssOptions.qualityPreset = sl::DLSSPreset::ePresetM;
-		dlssOptions.balancedPreset = sl::DLSSPreset::ePresetM;
+		dlssOptions.qualityPreset = sl::DLSSPreset::ePresetK;
+		dlssOptions.balancedPreset = sl::DLSSPreset::ePresetK;
 		dlssOptions.performancePreset = sl::DLSSPreset::ePresetM;
 		dlssOptions.ultraPerformancePreset = sl::DLSSPreset::ePresetL;
 	}
@@ -485,10 +485,7 @@ void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width)
 	}
 }
 
-void Streamline::EvaluateDLSS(sl::ViewportHandle vp,
-	ID3D11Resource* colorIn, ID3D11Resource* colorOut, ID3D11Resource* depth,
-	ID3D11Resource* mvec, ID3D11Resource* reactiveMask, ID3D11Resource* transparencyMask,
-	const sl::Extent& extentIn, const sl::Extent& extentOut, uint32_t outputWidth)
+void Streamline::EvaluateDLSS(sl::ViewportHandle vp, ID3D11Resource* colorIn, ID3D11Resource* colorOut, ID3D11Resource* depth, ID3D11Resource* mvec, const sl::Extent& extentIn, const sl::Extent& extentOut, uint32_t outputWidth)
 {
 	// a minimized window shrinks the targets to 8x8, too small for dlss
 	if (extentIn.width < 16 || extentIn.height < 16 || extentOut.width < 16 || extentOut.height < 16)
@@ -500,8 +497,6 @@ void Streamline::EvaluateDLSS(sl::ViewportHandle vp,
 	sl::Resource colorOutRes = { sl::ResourceType::eTex2d, colorOut, 0 };
 	sl::Resource depthRes = { sl::ResourceType::eTex2d, depth, 0 };
 	sl::Resource mvecRes = { sl::ResourceType::eTex2d, mvec, 0 };
-	sl::Resource reactiveMaskRes = { sl::ResourceType::eTex2d, reactiveMask, 0 };
-	sl::Resource transparencyMaskRes = { sl::ResourceType::eTex2d, transparencyMask, 0 };
 
 	if (!CheckFrameConstants(vp))
 		return;
@@ -532,9 +527,7 @@ void Streamline::EvaluateDLSS(sl::ViewportHandle vp,
 		{ &colorInRes, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eOnlyValidNow, &extentIn },
 		{ &colorOutRes, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eOnlyValidNow, &extentOut },
 		{ &depthRes, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &extentIn },
-		{ &mvecRes, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &extentIn },
-		{ &reactiveMaskRes, sl::kBufferTypeBiasCurrentColorHint, sl::ResourceLifecycle::eValidUntilPresent, &extentIn },
-		{ &transparencyMaskRes, sl::kBufferTypeTransparencyHint, sl::ResourceLifecycle::eValidUntilPresent, &extentIn }
+		{ &mvecRes, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &extentIn }
 	};
 
 	slSetTag(vp, tags, _countof(tags), context);
@@ -560,7 +553,7 @@ void Streamline::EvaluateDLSS(sl::ViewportHandle vp,
 	}
 }
 
-void Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_reactiveMask, ID3D11Resource* a_transparencyCompositionMask, ID3D11Resource* a_motionVectors)
+void Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_motionVectors)
 {
 	auto renderer = globals::game::renderer;
 	auto& depthTexture = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
@@ -577,10 +570,7 @@ void Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_r
 	sl::Extent extentIn{ 0, 0, (uint)renderSize.x, (uint)renderSize.y };
 	sl::Extent extentOut{ 0, 0, (uint)screenSize.x, (uint)screenSize.y };
 
-	EvaluateDLSS(viewport,
-		a_upscalingTexture, colorOut,
-		REX::W32::AsReal(depthTexture.texture), a_motionVectors, a_reactiveMask, a_transparencyCompositionMask,
-		extentIn, extentOut, (uint)screenSize.x);
+	EvaluateDLSS(viewport, a_upscalingTexture, colorOut, REX::W32::AsReal(depthTexture.texture), a_motionVectors, extentIn, extentOut, (uint)screenSize.x);
 }
 
 void Streamline::UpdateReflex()

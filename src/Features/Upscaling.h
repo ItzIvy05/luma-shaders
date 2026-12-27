@@ -157,10 +157,13 @@ public:
 	void ConfigureUpscaling(RE::BSGraphics::State* a_state);
 	void Upscale();
 
+	bool resetHistory = false;
+	bool lastUpscaleWasLoadingScreen = false;
+	uint lastUpscaleFrame = UINT_MAX;
+
 	// D3D11 textures
 	Texture2D* reactiveMaskTexture = nullptr;
 	Texture2D* transparencyCompositionMaskTexture = nullptr;
-	Texture2D* motionVectorCopyTexture = nullptr;
 	Texture2D* sharpenerTexture = nullptr;
 
 	virtual void ClearShaderCache() override;

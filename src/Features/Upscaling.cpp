@@ -678,7 +678,7 @@ void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 
 	texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-	if (a_upscalemethod == UpscaleMethod::kDLSS || a_upscalemethod == UpscaleMethod::kFSR) {
+	if (a_upscalemethod == UpscaleMethod::kFSR) {
 		texDesc.Format = DXGI_FORMAT_R8_UNORM;
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
@@ -696,23 +696,7 @@ void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 		}
 	}
 
-	// Motion vector copy texture is only needed for DLSS
 	if (a_upscalemethod == UpscaleMethod::kDLSS) {
-		if (!motionVectorCopyTexture) {
-			auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-
-			D3D11_TEXTURE2D_DESC motionTexDesc{};
-			REX::W32::AsReal(motionVector.texture)->GetDesc(&motionTexDesc);
-
-			texDesc.Format = motionTexDesc.Format;
-			srvDesc.Format = texDesc.Format;
-			uavDesc.Format = texDesc.Format;
-
-			motionVectorCopyTexture = new Texture2D(motionTexDesc, "Upscaling::MotionVectorCopy");
-			motionVectorCopyTexture->CreateSRV(srvDesc);
-			motionVectorCopyTexture->CreateUAV(uavDesc);
-		}
-
 		// RCAS sharpener texture - matches kMAIN format for HDR sharpening
 		if (!sharpenerTexture) {
 			REX::W32::AsReal(main.texture)->GetDesc(&texDesc);
@@ -742,7 +726,7 @@ void Upscaling::DestroyUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 
 	// Clean up D3D11 textures that are no longer needed
 	// Only destroy textures when switching away from methods that use them
-	if (a_upscalemethod != UpscaleMethod::kDLSS && a_upscalemethod != UpscaleMethod::kFSR) {
+	if (a_upscalemethod != UpscaleMethod::kFSR) {
 		if (reactiveMaskTexture) {
 			reactiveMaskTexture->srv = nullptr;
 			reactiveMaskTexture->uav = nullptr;
@@ -762,16 +746,7 @@ void Upscaling::DestroyUpscalingTextureResources(UpscaleMethod a_upscalemethod)
 		}
 	}
 
-	// Motion vector copy texture is only needed for DLSS - destroy when switching away from DLSS
 	if (a_upscalemethod != UpscaleMethod::kDLSS) {
-		if (motionVectorCopyTexture) {
-			motionVectorCopyTexture->srv = nullptr;
-			motionVectorCopyTexture->uav = nullptr;
-			motionVectorCopyTexture->resource = nullptr;
-
-			delete motionVectorCopyTexture;
-			motionVectorCopyTexture = nullptr;
-		}
 		if (sharpenerTexture) {
 			sharpenerTexture->srv = nullptr;
 			sharpenerTexture->uav = nullptr;
@@ -835,14 +810,11 @@ ID3D11ComputeShader* Upscaling::GetEncodeTexturesCS()
 
 		// Add upscale method define
 		switch (upscaleMethod) {
-		case UpscaleMethod::kDLSS:
-			defines.push_back({ "DLSS", "" });
-			break;
 		case UpscaleMethod::kFSR:
 			defines.push_back({ "FSR", "" });
 			break;
 		default:
-			// No define for NONE or TAA
+			// Only FSR runs the encode pass
 			break;
 		}
 
@@ -1243,8 +1215,10 @@ void Upscaling::FrameLimiter()
 		if (settings.frameLimitMode) {
 			static constexpr int64_t kNanosecondsPerSecond = 1000000000LL;
 			static constexpr double kFrameGenerationRateScale = 0.5;
+			static constexpr double kRefreshRateMarginHz = 3600.0;
 			const double frameRateScale = ShouldUseFrameGenerationThisFrame() ? kFrameGenerationRateScale : 1.0;
-			int64_t targetFrameTimeNS = int64_t(static_cast<double>(kNanosecondsPerSecond) / (refreshRate * frameRateScale));
+			const double cappedRefreshRate = refreshRate - refreshRate * refreshRate / kRefreshRateMarginHz;
+			int64_t targetFrameTimeNS = int64_t(static_cast<double>(kNanosecondsPerSecond) / (cappedRefreshRate * frameRateScale));
 			int64_t targetFrameTicks = (targetFrameTimeNS * qpf.QuadPart) / kNanosecondsPerSecond;
 
 			// Fixed cadence: a late frame is repaid next frame instead of drifting
@@ -1313,7 +1287,9 @@ double Upscaling::GetRefreshRate(HWND a_window)
 						// get the refresh rate
 						UINT numerator = p.targetInfo.refreshRate.Numerator;
 						UINT denominator = p.targetInfo.refreshRate.Denominator;
-						return (double)numerator / (double)denominator;
+						if (numerator && denominator) {
+							return (double)numerator / (double)denominator;
+						}
 					}
 				}
 			}
@@ -1449,12 +1425,17 @@ void Upscaling::Upscale()
 	auto context = globals::d3d::context;
 	auto renderer = globals::game::renderer;
 
+	const bool loadingScreen = !state->worldRenderedThisFrame && (state->isLoadingMenuOpen || lastUpscaleWasLoadingScreen);
+	resetHistory = state->ShouldResetHistory() || loadingScreen != lastUpscaleWasLoadingScreen || state->frameCount - lastUpscaleFrame > 1u;
+	lastUpscaleWasLoadingScreen = loadingScreen;
+	lastUpscaleFrame = state->frameCount;
+
 	context->OMSetRenderTargets(0, nullptr, nullptr);  // Unbind all bound render targets
 
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 
-	{
+	if (upscaleMethod == UpscaleMethod::kFSR) {
 		globals::profiler->BeginPass("Upscaling::EncodeTextures");
 		state->BeginPerfEvent("Encode Upscaling Textures");
 		TracyD3D11Zone(globals::state->tracyCtx, "Encode Upscaling Textures");
@@ -1467,7 +1448,7 @@ void Upscaling::Upscale()
 		uint32_t renderWidth = (uint32_t)renderSize.x;
 		uint32_t renderHeight = (uint32_t)renderSize.y;
 
-		ID3D11ShaderResourceView* views[4] = { REX::W32::AsReal(temporalAAMask.SRV), REX::W32::AsReal(normals.SRV), REX::W32::AsReal(motionVector.SRV), REX::W32::AsReal(depth.depthSRV) };
+		ID3D11ShaderResourceView* views[4] = { REX::W32::AsReal(temporalAAMask.SRV), REX::W32::AsReal(normals.SRV), nullptr, REX::W32::AsReal(depth.depthSRV) };
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 		context->CSSetShader(GetEncodeTexturesCS(), nullptr, 0);
 
@@ -1477,13 +1458,7 @@ void Upscaling::Upscale()
 		auto upscalingBuffer = upscalingDataCB->CB();
 		context->CSSetConstantBuffers(0, 1, &upscalingBuffer);
 
-		// u2 (MotionVectorOutput): DLSS only — 5x5 dilated MVec for ghosting reduction.
-		ID3D11UnorderedAccessView* uavs[4] = {
-			reactiveMaskTexture->uav.get(),
-			transparencyCompositionMaskTexture->uav.get(),
-			(upscaleMethod == UpscaleMethod::kDLSS) ? motionVectorCopyTexture->uav.get() : nullptr,
-			nullptr
-		};
+		ID3D11UnorderedAccessView* uavs[2] = { reactiveMaskTexture->uav.get(), transparencyCompositionMaskTexture->uav.get() };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 
 		context->Dispatch((renderWidth + 7) / 8, (renderHeight + 7) / 8, 1);
@@ -1491,7 +1466,7 @@ void Upscaling::Upscale()
 		ID3D11ShaderResourceView* nullViews[4] = { nullptr, nullptr, nullptr, nullptr };
 		context->CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
 
-		ID3D11UnorderedAccessView* nullUAVs[4] = { nullptr, nullptr, nullptr, nullptr };
+		ID3D11UnorderedAccessView* nullUAVs[2] = { nullptr, nullptr };
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(nullUAVs), nullUAVs, nullptr);
 
 		ID3D11Buffer* nullBuffer = nullptr;
@@ -1510,7 +1485,7 @@ void Upscaling::Upscale()
 		TracyD3D11Zone(globals::state->tracyCtx, "Upscaling Dispatch");
 
 		if (upscaleMethod == UpscaleMethod::kDLSS) {
-			streamline.Upscale(REX::W32::AsReal(main.texture), reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), motionVectorCopyTexture->resource.get());
+			streamline.Upscale(REX::W32::AsReal(main.texture), REX::W32::AsReal(motionVector.texture));
 		} else if (upscaleMethod == UpscaleMethod::kFSR) {
 			fidelityFX.Upscale(REX::W32::AsReal(main.texture), reactiveMaskTexture->resource.get(), transparencyCompositionMaskTexture->resource.get(), REX::W32::AsReal(motionVector.texture), settings.sharpnessFSR);
 		}
