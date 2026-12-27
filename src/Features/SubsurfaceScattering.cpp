@@ -258,6 +258,12 @@ void SubsurfaceScattering::DrawSSS()
 	if (rect.Empty())
 		return;
 
+	auto* prepassShader = GetComputeShaderPrepass();
+	auto* firstBlurShader = settings.SSMode == 0 ? GetComputeShaderHorizontalBlur() : GetComputeShaderBurley();
+	auto* secondBlurShader = settings.SSMode == 0 ? GetComputeShaderVerticalBlur() : firstBlurShader;
+	if (!prepassShader || !firstBlurShader || !secondBlurShader)
+		return;
+
 	ZoneScoped;
 	TracyD3D11Zone(globals::state->tracyCtx, "Subsurface Scattering");
 
@@ -314,8 +320,7 @@ void SubsurfaceScattering::DrawSSS()
 			ID3D11UnorderedAccessView* uav = diffuseNoAlbedoTex->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 
-			auto shader = GetComputeShaderPrepass();
-			context->CSSetShader(shader, nullptr, 0);
+			context->CSSetShader(prepassShader, nullptr, 0);
 
 			context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
 
@@ -335,8 +340,7 @@ void SubsurfaceScattering::DrawSSS()
 				ID3D11UnorderedAccessView* uav = blurHorizontalTemp->uav.get();
 				context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 
-				auto shader = GetComputeShaderHorizontalBlur();
-				context->CSSetShader(shader, nullptr, 0);
+				context->CSSetShader(firstBlurShader, nullptr, 0);
 
 				globals::profiler->BeginPass("SubsurfaceScattering::HorizontalBlur");
 				context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
@@ -356,8 +360,7 @@ void SubsurfaceScattering::DrawSSS()
 				ID3D11UnorderedAccessView* uavs[1] = { REX::W32::AsReal(main.UAV) };
 				context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 
-				auto shader = GetComputeShaderVerticalBlur();
-				context->CSSetShader(shader, nullptr, 0);
+				context->CSSetShader(secondBlurShader, nullptr, 0);
 
 				globals::profiler->BeginPass("SubsurfaceScattering::VerticalBlur");
 				context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
@@ -371,8 +374,7 @@ void SubsurfaceScattering::DrawSSS()
 				ID3D11UnorderedAccessView* uavs[1] = { REX::W32::AsReal(main.UAV) };
 				context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 
-				auto shader = GetComputeShaderBurley();
-				context->CSSetShader(shader, nullptr, 0);
+				context->CSSetShader(firstBlurShader, nullptr, 0);
 
 				globals::profiler->BeginPass("SubsurfaceScattering::Burley");
 				context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
