@@ -110,38 +110,6 @@ void DX12SwapChain::CreateInterop()
 	swapChainProxy = new DXGISwapChainProxy(swapChain);
 
 	RecreateWrappedResources(swapChainDesc);
-	CreateFrameEndSwapChain();
-}
-
-void DX12SwapChain::CreateFrameEndSwapChain()
-{
-	constexpr UINT NVIDIA_VENDOR_ID = 0x10DE;
-
-	winrt::com_ptr<IDXGIDevice> dxgiDevice;
-	winrt::com_ptr<IDXGIAdapter> adapter;
-	winrt::com_ptr<IDXGIFactory2> dxgiFactory;
-	DXGI_ADAPTER_DESC adapterDesc{};
-	if (FAILED(d3d11Device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))) || FAILED(dxgiDevice->GetAdapter(adapter.put())) || FAILED(adapter->GetDesc(&adapterDesc)) || FAILED(adapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())))) {
-		logger::warn("[DX12SwapChain] No frame end swap chain: cannot read the adapter of the D3D11 device");
-		return;
-	}
-	if (adapterDesc.VendorId != NVIDIA_VENDOR_ID)
-		return;
-
-	DXGI_SWAP_CHAIN_DESC1 desc{};
-	desc.Width = 16;
-	desc.Height = 16;
-	desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-	desc.SampleDesc.Count = 1;
-	desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	desc.BufferCount = 2;
-	desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-	desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-
-	if (const HRESULT hr = dxgiFactory->CreateSwapChainForComposition(d3d11Device.get(), &desc, nullptr, frameEndSwapChain.put()); FAILED(hr))
-		logger::warn("[DX12SwapChain] No frame end swap chain, fps may stay low after loading a save: 0x{:08X}", static_cast<uint32_t>(hr));
-	else
-		logger::info("[DX12SwapChain] Created the frame end swap chain");
 }
 
 void DX12SwapChain::RecreateWrappedResources(const DXGI_SWAP_CHAIN_DESC1& desc)
@@ -204,29 +172,22 @@ HRESULT DX12SwapChain::GetBuffer(UINT buffer, REFIID riid, void** ppSurface)
 	return swapChainBufferWrapped->resource11->QueryInterface(riid, ppSurface);
 }
 
-HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
+HRESULT DX12SwapChain::ResizeBuffers([[maybe_unused]] UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
 {
 	if (!swapChain)
 		return DXGI_ERROR_INVALID_CALL;
 
-	// DXGI defines zero as "preserve the current buffer count". FidelityFX's
-	// frame-generation swap-chain stores the supplied value verbatim and uses it
-	// as its replacement-buffer count, so forwarding zero leaves it with no valid
-	// source resource at the next Present.
-	const UINT effectiveBufferCount = bufferCount ? bufferCount : swapChainDesc.BufferCount;
-	if (!bufferCount)
-		logger::warn("[FidelityFX] Normalized ResizeBuffers count from 0 to {} to preserve replacement buffers", effectiveBufferCount);
-	if (effectiveBufferCount != 2) {
-		logger::error("[DX12SwapChain] Rejected unsupported resize buffer count {} (CS requires 2)", effectiveBufferCount);
-		return DXGI_ERROR_UNSUPPORTED;
-	}
+	// FidelityFX's frame-generation swap-chain stores the supplied value verbatim
+	// and uses it as its replacement-buffer count. The caller's count describes the
+	// chain it asked for, so this one always keeps its own.
+	constexpr UINT ownBufferCount = static_cast<UINT>(std::extent_v<decltype(swapChainBuffers)>);
 
 	// These references are to FidelityFX replacement buffers. They must not keep
 	// the old generation alive across the provider's resize, and must be refreshed
 	// before CS records another copy.
 	swapChainBuffers[0] = nullptr;
 	swapChainBuffers[1] = nullptr;
-	const HRESULT result = swapChain->ResizeBuffers(effectiveBufferCount, width, height, format, flags);
+	const HRESULT result = swapChain->ResizeBuffers(ownBufferCount, width, height, format, flags);
 	if (FAILED(result))
 		return result;
 
@@ -334,15 +295,6 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 
 	float clearColor[4]{ 0, 0, 0, 0 };
 	d3d11Context->ClearRenderTargetView(uiBufferWrapped->rtv, clearColor);
-
-	// Ends the D3D11 frame, see CreateFrameEndSwapChain. A refused Present only means earlier ones are still queued.
-	if (!(Flags & DXGI_PRESENT_TEST) && frameEndSwapChain) {
-		const HRESULT hr = frameEndSwapChain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-		if (FAILED(hr) && hr != DXGI_ERROR_WAS_STILL_DRAWING) {
-			logger::warn("[DX12SwapChain] Frame end swap chain stopped, fps may stay low after loading a save: 0x{:08X}", static_cast<uint32_t>(hr));
-			frameEndSwapChain = nullptr;
-		}
-	}
 
 	// If VSync is disabled, use frame limiter to prevent tearing and optimise pacing
 	if (SyncInterval == 0)
