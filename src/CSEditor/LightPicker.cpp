@@ -44,8 +44,8 @@ void LightPicker::PopulateFromRef(PickedMesh& out, RE::TESObjectREFR* refr, RE::
 
 std::string LightPicker::FormatFormEntry(RE::FormID formId, std::string_view ownerPlugin)
 {
-	constexpr RE::FormID kRelativeFormIdMask = 0x00FFFFFF;  // strips the load-order mod index
-	return fmt::format("0x{:X}~{}", formId & kRelativeFormIdMask, ownerPlugin);
+	const RE::FormID relativeFormIdMask = (formId >> 24) == 0xFE ? 0x00000FFF : 0x00FFFFFF;  // strips the load-order index, which is longer for light plugins
+	return fmt::format("0x{:X}~{}", formId & relativeFormIdMask, ownerPlugin);
 }
 
 std::string LightPicker::FormatRefFormEntry(RE::TESObjectREFR* refr)
