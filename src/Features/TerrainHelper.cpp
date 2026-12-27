@@ -79,19 +79,37 @@ bool TerrainHelper::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* land)
 		}
 
 		// Assign textures to material
+		ExtendedSlots slot;
+		{
+			const std::shared_lock lock(extendedSlotsMutex);
+			if (const auto it = extendedSlots.find(hashKey); it != extendedSlots.end()) {
+				slot = it->second;
+			}
+		}
+
+		for (uint32_t textureI = 0; textureI < 6; ++textureI) {
+			if (textureSets[textureI] == nullptr) {
+				continue;
+			}
+
+			auto txSet = textureSets[textureI];
+			if (txSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3)) != nullptr) {
+				txSet->SetTexture(static_cast<RE::BSTextureSet::Texture>(3), slot.parallax[textureI]);
+			}
+		}
+
 		{
 			const std::unique_lock lock(extendedSlotsMutex);
-			auto& slot = extendedSlots.try_emplace(hashKey).first->second;
+			std::swap(extendedSlots[hashKey], slot);
+			retiredSlots.push_back(std::move(slot));
 
-			for (uint32_t textureI = 0; textureI < 6; ++textureI) {
-				if (textureSets[textureI] == nullptr) {
-					continue;
-				}
-
-				auto txSet = textureSets[textureI];
-				if (txSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3)) != nullptr) {
-					txSet->SetTexture(static_cast<RE::BSTextureSet::Texture>(3), slot.parallax[textureI]);
-				}
+			const auto [registered, isNew] = extendedSlotGeometries.try_emplace(geometry, hashKey);
+			if (isNew) {
+				extendedSlotUsers[hashKey].emplace_back(geometry);
+			} else if (registered->second != hashKey) {
+				extendedSlotUsers[hashKey].emplace_back(geometry);
+				std::erase(extendedSlotUsers[registered->second], RE::NiPointer<RE::BSGeometry>(geometry));
+				registered->second = hashKey;
 			}
 		}
 	}
@@ -119,7 +137,58 @@ struct THExtendedRendererState
 	{
 		std::fill(PSTexture.begin(), PSTexture.end(), nullptr);
 	}
+
+	void Clear()
+	{
+		std::fill(PSTexture.begin(), PSTexture.end(), nullptr);
+		PSResourceModifiedBits = (1u << NumPSTextures) - 1u;
+	}
 } thExtendedRendererState;
+
+void TerrainHelper::Reset()
+{
+	// Declared outside the lock so geometry and textures are destroyed after it is released.
+	std::vector<RE::NiPointer<RE::BSGeometry>> releasedGeometries;
+	std::vector<ExtendedSlots> releasedSlots;
+	{
+		// The loader holds the lock only while registering land, so a busy frame can wait for the next one.
+		const std::unique_lock lock(extendedSlotsMutex, std::try_to_lock);
+		if (!lock.owns_lock()) {
+			return;
+		}
+
+		releasedSlots.swap(retiredSlots);
+
+		for (auto it = extendedSlotUsers.begin(); it != extendedSlotUsers.end();) {
+			auto& geometries = it->second;
+			for (auto geometryIt = geometries.begin(); geometryIt != geometries.end();) {
+				if ((*geometryIt)->GetRefCount() > 1) {
+					++geometryIt;
+					continue;
+				}
+				extendedSlotGeometries.erase(geometryIt->get());
+				releasedGeometries.push_back(std::move(*geometryIt));
+				geometryIt = geometries.erase(geometryIt);
+			}
+
+			if (!geometries.empty()) {
+				++it;
+				continue;
+			}
+
+			if (const auto slotIt = extendedSlots.find(it->first); slotIt != extendedSlots.end()) {
+				releasedSlots.push_back(std::move(slotIt->second));
+				extendedSlots.erase(slotIt);
+			}
+			it = extendedSlotUsers.erase(it);
+		}
+	}
+
+	// The renderer state keeps raw views of slot textures, so drop them before the textures go.
+	if (!releasedSlots.empty()) {
+		thExtendedRendererState.Clear();
+	}
+}
 
 void TerrainHelper::SetShaderResources(ID3D11DeviceContext* a_context)
 {

@@ -36,6 +36,9 @@ public:
 
 	std::shared_mutex extendedSlotsMutex;
 	std::unordered_map<uint32_t, ExtendedSlots> extendedSlots;
+	std::unordered_map<uint32_t, std::vector<RE::NiPointer<RE::BSGeometry>>> extendedSlotUsers;  ///< Land geometry drawn with each slot's material hash.
+	std::unordered_map<RE::BSGeometry*, uint32_t> extendedSlotGeometries;                        ///< Material hash each tracked geometry is registered under.
+	std::vector<ExtendedSlots> retiredSlots;                                                     ///< Replaced textures, kept until the next Reset because the current frame can still bind them.
 	RE::BGSTextureSet* defaultLandTexture;
 	bool enabled = false;
 
@@ -45,6 +48,8 @@ public:
 	virtual void DataLoaded() override;
 	/** @brief Installs the BSLightingShader material setup hook after plugin load. */
 	virtual void PostPostLoad() override;
+	/** @brief Releases the slots of land geometry that only this feature still references. Runs once per frame after Present. */
+	virtual void Reset() override;
 	virtual std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
 
 	/**
