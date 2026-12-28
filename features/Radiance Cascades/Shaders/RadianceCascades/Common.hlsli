@@ -61,6 +61,8 @@ cbuffer RCPerPass : register(b1)
 	float2 TerrainHeightRange;  // world z of heightmap values 0 and 1
 	uint TerrainBound;          // 1 when Terrain Shadows' heightmap is bound, so the far layer can skip cells under the ground
 	uint AlbedoReset;           // 1 starts the measured albedo over
+
+	float2 JitterShift;
 };
 
 static const float kSkyViewZ = 1e7;

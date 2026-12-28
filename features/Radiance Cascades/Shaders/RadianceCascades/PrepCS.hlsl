@@ -147,7 +147,7 @@ float RelativeSlope(float centre, float before, float after)
 	[branch] if (MultiBounce > 0)
 	{
 		const float2 prevUV = uv + MotionVectors[fullPixel];
-		const float2 prevPos = prevUV * WorkSize - 0.5;
+		const float2 prevPos = prevUV * WorkSize - 0.5 + JitterShift;
 		if (all(prevPos > -2.0) && all(prevPos < WorkSize + 1.0)) {
 			const float3 prevWS = FrameBuffer::ViewToWorld(P) + FrameBuffer::CameraPosAdjust.xyz - FrameBuffer::CameraPreviousPosAdjust.xyz;
 			const float stillZ = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1)).w;

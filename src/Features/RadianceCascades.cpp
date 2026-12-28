@@ -11,6 +11,7 @@
 #include "Features/RadianceCascades/ComputePass.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
+#include "Features/Upscaling.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Profiler.h"
@@ -825,6 +826,10 @@ RadianceCascades::PassCB RadianceCascades::FillConstants(bool traceAmbient)
 	const auto& probeJitter = kProbeJitter[globals::state->frameCount % 4];
 	cb.ProbeJitter[0] = probeJitter[0];
 	cb.ProbeJitter[1] = probeJitter[1];
+	const float2 jitter = { globals::features::upscaling.jitter.x / fullDyn.x, globals::features::upscaling.jitter.y / fullDyn.y };
+	cb.JitterShift[0] = (jitter.x - previousJitter.x) * cb.WorkSize[0];
+	cb.JitterShift[1] = (jitter.y - previousJitter.y) * cb.WorkSize[1];
+	previousJitter = jitter;
 
 	cb.FarEnabled = FarLayerActive() ? 1u : 0u;
 	std::copy(std::begin(farDims), std::end(farDims), cb.FarDims);

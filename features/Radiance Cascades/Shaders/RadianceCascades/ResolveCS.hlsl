@@ -195,7 +195,7 @@ float ProbeAffinity(int2 p, float3 P, float3 N)
 	// Reproject with the engine's motion vectors; each bilinear tap must match in depth and normal.
 	float2 uv = (pixel + 0.5) * RcpWorkSize;
 	float2 prevUV = uv + MotionVectors[WorkToFullPixel((uint2)pixel)];
-	const float2 prevPos = prevUV * WorkSize - 0.5;
+	const float2 prevPos = prevUV * WorkSize - 0.5 + JitterShift;
 	float4 history = 0;
 	float4 historyMoment = 0;
 	float3 historyAmbient = 0;

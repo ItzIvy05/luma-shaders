@@ -225,8 +225,10 @@ private:
 		float TerrainHeightRange[2];
 		uint TerrainBound;
 		uint AlbedoReset;
+		float JitterShift[2];
+		uint pad0[2];
 	};
-	static_assert(sizeof(PassCB) == 224, "PassCB must match RCPerPass");
+	static_assert(sizeof(PassCB) == 240, "PassCB must match RCPerPass");
 
 	/// Which of the cascades' three shaders; mirrors the permutations of CascadeCS.hlsl.
 	enum CascadeStage : int
@@ -352,6 +354,7 @@ private:
 	bool ambientHasHistory = false;
 	int current = 0;  ///< Which of the history pairs is written this frame.
 	bool hasHistory = false;
+	float2 previousJitter = { 0, 0 };
 	bool packedReady = false;
 	std::optional<bool> gameSAO;  ///< The game's own SSAO switch as first seen; restored while this does not light the scene.
 	winrt::com_ptr<ID3D11SamplerState> pointSampler = nullptr;

@@ -167,7 +167,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 mean, float4 open)
 	}
 #endif
 
-	const float ign = frac(frac(52.9829189 * frac(dot((float2)probe, float2(0.06711056, 0.00583715)))) + (reversebits(FrameIndex & 3u) >> 30) * 0.25);
+	const float ign = frac(52.9829189 * frac(dot((float2)probe, float2(0.06711056, 0.00583715))));
 	const float jitter = frac(ign + j * 0.61803399);
 
 #if defined(CASCADE0)
