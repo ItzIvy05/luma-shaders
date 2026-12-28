@@ -97,6 +97,7 @@ public:
 
 	/** @brief Resolves LOD meshes and updates bounds padding before culling. */
 	void PrepareBucket(GrassBucket& bucket);
+	void ResolveTierTextures(GrassBucket& bucket, ID3D11DeviceContext* ctx);
 
 	/** @brief Adds uploaded slices to cached runs, rebuilding invalidated runs. */
 	void MergeSlicesIntoRuns(GrassBucket& bucket);

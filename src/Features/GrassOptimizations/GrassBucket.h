@@ -249,9 +249,17 @@ struct GrassBucket
 	std::array<const GrassMeshLibrary::LODMesh*, kTierCount - 1> lodMeshes{};
 	// LOD meshes are refreshed only when LOD settings or loaded LOD meshes change.
 	uint32_t preparedLODState = UINT32_MAX;
-	ID3D11ShaderResourceView* complexSRV = nullptr;  // The active texture cache owns this view.
-	// Later frames skip the texture cache lookup while the texture keeps this view.
-	ID3D11ShaderResourceView* resolvedTextureView = nullptr;
+
+	struct TierTextures
+	{
+		RE::NiSourceTexture* diffuse = nullptr;
+		const BSLightingShaderMaterialPBR* pbrMaterial = nullptr;
+		ID3D11ShaderResourceView* complexSRV = nullptr;  // The active texture cache owns this view.
+		// Later frames skip the texture cache lookup while the texture keeps this view.
+		ID3D11ShaderResourceView* resolvedView = nullptr;
+	};
+	std::array<TierTextures, kTierCount> tierTextures{};
+
 	float distScale = 1.0f;
 	float minPixelScale = 1.0f;
 	uint32_t outputOffset = 0;  // This bucket's records start here in each tier of the shared cull output.
