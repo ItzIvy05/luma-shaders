@@ -69,15 +69,27 @@ static const float3 noise3D[32] = {
 	uint3 cellID = ((uint3)dtid - settings.ArrayOrigin.xyz) % Skylighting::ARRAY_DIM;
 	uint3 validMin = (uint3)max(0, settings.ValidMargin.xyz);
 	uint3 validMax = Skylighting::ARRAY_DIM - 1 + (uint3)min(0, settings.ValidMargin.xyz);
+#if defined(HISTORY_ONLY)
+	bool isValid = true;
+#else
 	bool isValid = all(cellID >= validMin) && all(cellID <= validMax);  // check if the cell is newly added
+#endif
 	float3 cellCentreMS = cellID + 0.5 - Skylighting::ARRAY_DIM / 2;
 	cellCentreMS = cellCentreMS / Skylighting::ARRAY_DIM * Skylighting::ARRAY_SIZE + settings.PosOffset.xyz;
 
+#if !defined(HISTORY_ONLY)
 	float3 cellCentreOS = mul(settings.OcclusionViewProj, float4(cellCentreMS, 1)).xyz;
 	cellCentreOS.y = -cellCentreOS.y;
 	float2 occlusionUV = cellCentreOS.xy * 0.5 + 0.5;
 
-	outCoverage[dtid] = Skylighting::GetZenithCoverage(srcZenithDepth, cellCentreMS);
+#	if defined(KEEP_COVERAGE)
+	const bool updateCoverage = !isValid;
+#	else
+	const bool updateCoverage = true;
+#	endif
+	if (updateCoverage) {
+		outCoverage[dtid] = Skylighting::GetZenithCoverage(srcZenithDepth, cellCentreMS);
+	}
 
 	if (settings.AccumulateOcclusion && all(occlusionUV > 0) && all(occlusionUV < 1)) {
 		uint accumFrames = isValid ? (outAccumFramesArray[dtid] + 1) : 1;
@@ -99,6 +111,7 @@ static const float3 noise3D[32] = {
 		outProbeArray[dtid] = unitSH;
 		outAccumFramesArray[dtid] = 0;
 	}
+#endif
 
 	// Shadow cascade sampling with bitmask accumulation
 	float4 cellCentreCS = mul(FrameBuffer::CameraViewProj, float4(cellCentreMS, 1));

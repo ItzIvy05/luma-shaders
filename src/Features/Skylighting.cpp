@@ -144,6 +144,7 @@ void Skylighting::ResetSkylighting()
 	context->ClearUnorderedAccessViewUint(texProbeCoverage->uav.get(), unknownCoverage);
 	zenithValid = false;
 	zenithEyePending = false;
+	coverageDirty = true;
 	// All 32 history bits lit, so a reset does not fade in from black while the history refills
 	const UINT litHistory[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
 	context->ClearUnorderedAccessViewUint(texShadowBitmask->uav.get(), litHistory);
@@ -238,7 +239,9 @@ void Skylighting::SetupResources()
 void Skylighting::ClearShaderCache()
 {
 	static const std::vector<winrt::com_ptr<ID3D11ComputeShader>*> shaderPtrs = {
-		&probeUpdateCompute
+		&probeUpdateCompute,
+		&probeKeepCoverageCompute,
+		&probeHistoryCompute
 	};
 
 	for (auto shader : shaderPtrs)
@@ -259,6 +262,8 @@ void Skylighting::CompileComputeShaders()
 	std::vector<ShaderCompileInfo>
 		shaderInfos = {
 			{ &probeUpdateCompute, "UpdateProbesCS.hlsl", {} },
+			{ &probeKeepCoverageCompute, "UpdateProbesCS.hlsl", { { "KEEP_COVERAGE", "" } } },
+			{ &probeHistoryCompute, "UpdateProbesCS.hlsl", { { "HISTORY_ONLY", "" } } },
 		};
 
 	for (auto& info : shaderInfos) {
@@ -314,8 +319,6 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 	if (globals::state->isMapMenuOpen)
 		return Skylighting::SkylightingCB{};
 
-	static float3 prevCellID = { 0, 0, 0 };
-
 	auto eyePosNI = Util::GetEyePosition();
 	auto eyePos = float3{ eyePosNI.x, eyePosNI.y, eyePosNI.z };
 
@@ -323,12 +326,14 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		zenithEyePos = eyePos;
 		zenithValid = true;
 		zenithEyePending = false;
+		coverageDirty = true;
 	}
 
 	const auto cellID = GetProbeCellID(eyePos);
 	probeGridBottomZ = (cellID.z - probeArrayDims[2] * .5f) * GetProbeCellSize().z;
-	const float3 cellIDDiff = prevCellID - cellID;
-	prevCellID = cellID;
+	const float3 cellIDDiff = probeCellID - cellID;
+	previousProbeCellID = probeCellID;
+	probeCellID = cellID;
 
 	auto data = BuildBufferData(eyePos);
 	data.ValidMargin[0] = (int)cellIDDiff.x;
@@ -391,10 +396,22 @@ void Skylighting::Prepass()
 
 		// Update probe array (skipped if the compute shader failed to compile)
 		if (probeUpdateCompute) {
+			auto* updateCompute = probeUpdateCompute.get();
+			if (!coverageDirty && updatedProbeCellID == previousProbeCellID) {
+				const bool historyOnly = !occlusionCaptured && probeCellID == previousProbeCellID;
+				if (historyOnly && probeHistoryCompute) {
+					updateCompute = probeHistoryCompute.get();
+				} else if (probeKeepCoverageCompute) {
+					updateCompute = probeKeepCoverageCompute.get();
+				}
+			}
+			updatedProbeCellID = probeCellID;
+			coverageDirty = false;
+
 			context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
 			context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
-			context->CSSetShader(probeUpdateCompute.get(), nullptr, 0);
+			context->CSSetShader(updateCompute, nullptr, 0);
 			globals::profiler->BeginPass("Skylighting::ProbeUpdate");
 			context->Dispatch((probeArrayDims[0] + 7u) >> 3, (probeArrayDims[1] + 7u) >> 3, probeArrayDims[2]);
 			globals::profiler->EndPass();

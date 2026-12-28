@@ -111,6 +111,8 @@ public:
 	ID3D11ShaderResourceView* shadowCascadeSRV = nullptr;
 
 	winrt::com_ptr<ID3D11ComputeShader> probeUpdateCompute = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> probeKeepCoverageCompute = nullptr;
+	winrt::com_ptr<ID3D11ComputeShader> probeHistoryCompute = nullptr;
 
 	// misc parameters
 	uint probeArrayDims[3] = { 256, 256, 128 };
@@ -144,6 +146,10 @@ public:
 	// The capture is relative to the main camera, whose eye is only current in the next in-world buffer update.
 	bool zenithEyePending = false;
 	bool occlusionCaptured = false;
+	float3 probeCellID = { 0, 0, 0 };
+	float3 previousProbeCellID = { 0, 0, 0 };
+	float3 updatedProbeCellID = { 0, 0, 0 };
+	bool coverageDirty = true;
 
 	static constexpr uint OcclusionConvergenceFrames = 64;
 	float3 lastOccCell = { 0, 0, 0 };
