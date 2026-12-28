@@ -48,6 +48,12 @@ public:
 		kDLSS
 	};
 
+	enum class FrameGenerationBackend
+	{
+		kFSR,
+		kDLSSG
+	};
+
 	struct Settings
 	{
 		uint upscaleMethod = (uint)UpscaleMethod::kDLSS;
@@ -56,6 +62,7 @@ public:
 		uint frameLimitMode = 1;
 		uint frameGenerationMode = 1;
 		uint frameGenerationForceEnable = 0;
+		uint frameGenerationBackend = (uint)FrameGenerationBackend::kFSR;
 		bool frameGenerationAllowInMenus = false;
 		uint streamlineLogLevel = 0;  // 0=Off, 1=Default, 2=Verbose
 		float sharpnessFSR = 0.0f;
@@ -92,8 +99,10 @@ public:
 	bool lowRefreshRate = false;
 	bool fidelityFXMissing = false;
 	bool d3d12SwapChainActive = false;
+	bool dlssgSwapChainActive = false;
 	// Set by Main_PostProcessing when frame-generation inputs were copied; cleared after Present.
 	bool frameGenerationPrepared = false;
+	bool sharedInputsCopied = false;
 
 	// Timing and scaling
 	double refreshRate = 0.0f;
@@ -175,6 +184,7 @@ public:
 	static inline RCAS rcas;  ///< Standalone RCAS sharpening for DLSS
 
 	winrt::com_ptr<ID3D11PixelShader> copyDepthToSharedBufferPS;
+	winrt::com_ptr<ID3D11ComputeShader> composeUICS;
 
 	float projectionPosScaleX = 0.0f;
 	float projectionPosScaleY = 0.0f;
@@ -194,6 +204,9 @@ public:
 
 	/** @brief Copies depth and motion vectors for frame generation; returns false if its shaders or shared buffers are unavailable. */
 	bool CopySharedD3D12Resources();
+
+	/** @brief Blends the UI over the scene into the frame DLSS Frame Generation presents; returns false if its shader is unavailable. */
+	bool ComposeUIForDLSSG();
 	void PostDisplay();
 	void PerformUpscaling();
 	void UpscaleDepth();
@@ -212,7 +225,7 @@ public:
 	static double GetRefreshRate(HWND a_window);
 
 	// Unified interface methods - external code should use these instead of direct access
-	void LoadUpscalingSDKs();  // Loads all SDKs at once
+	void LoadUpscalingSDKs(IDXGIAdapter* a_adapter, bool a_requestDLSSG);  // Loads all SDKs at once
 	HANDLE GetFrameLatencyWaitableObject() const;
 
 	// Backend interface methods

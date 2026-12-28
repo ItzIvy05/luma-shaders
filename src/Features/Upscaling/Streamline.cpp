@@ -17,6 +17,24 @@
 namespace
 {
 	constexpr UINT NVIDIA_VENDOR_ID = 0x10DE;
+
+	void SetCameraMatrices(sl::Constants& a_constants, const Matrix& a_projection)
+	{
+		const Matrix clipToView = a_projection.Invert();
+		Matrix clipToPrevClip;
+		if (globals::game::worldFrameBufferFrame == globals::state->frameCount) {
+			const auto& frameBuffer = globals::game::worldFrameBufferCached;
+			const auto& eye = frameBuffer.GetCameraPosAdjust();
+			const auto& previousEye = frameBuffer.GetCameraPreviousPosAdjust();
+			const Matrix eyeMotion = Matrix::CreateTranslation(eye.x - previousEye.x, eye.y - previousEye.y, eye.z - previousEye.z);
+			clipToPrevClip = clipToView * frameBuffer.GetCameraViewInverse().Transpose() * eyeMotion * frameBuffer.GetCameraPreviousViewProjUnjittered().Transpose();
+		}
+		const Matrix prevClipToClip = clipToPrevClip.Invert();
+
+		a_constants.clipToCameraView = *(sl::float4x4*)&clipToView;
+		a_constants.clipToPrevClip = *(sl::float4x4*)&clipToPrevClip;
+		a_constants.prevClipToClip = *(sl::float4x4*)&prevClipToClip;
+	}
 }
 
 void LoggingCallback(sl::LogType type, const char* msg)
@@ -76,11 +94,13 @@ void LoggingCallback(sl::LogType type, const char* msg)
 
 std::vector<std::pair<std::string, std::string>> Streamline::dllVersions = {};
 
-void Streamline::LoadInterposer()
+void Streamline::LoadInterposer(bool a_d3d12Mode)
 {
 	triedInitialization = true;
+	d3d12Mode = a_d3d12Mode;
 
-	std::wstring interposerPath = std::wstring(Streamline::PluginDir) + L"\\sl.interposer.dll";
+	const wchar_t* activePluginDir = d3d12Mode ? DLSSGPluginDir : PluginDir;
+	std::wstring interposerPath = std::wstring(activePluginDir) + L"\\sl.interposer.dll";
 	interposer = LoadLibraryW(interposerPath.c_str());
 	if (interposer == nullptr) {
 		DWORD errorCode = GetLastError();
@@ -91,7 +111,7 @@ void Streamline::LoadInterposer()
 	}
 
 	// Dynamically log all DLL versions in the Streamline plugin directory
-	std::filesystem::path pluginDir = std::filesystem::path(Streamline::PluginDir);
+	std::filesystem::path pluginDir = std::filesystem::path(activePluginDir);
 	Streamline::dllVersions = Util::EnumerateDllVersions(pluginDir);
 	for (const auto& [name, versionStr] : Streamline::dllVersions)
 		logger::info("[Streamline] {} version: {}", name, versionStr);
@@ -100,10 +120,10 @@ void Streamline::LoadInterposer()
 
 	sl::Preferences pref;
 
-	sl::Feature featuresToLoad[] = { sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL };
+	sl::Feature featuresToLoad[] = { sl::kFeatureDLSS, sl::kFeatureReflex, sl::kFeaturePCL, sl::kFeatureDLSS_G };
 
 	pref.featuresToLoad = featuresToLoad;
-	pref.numFeaturesToLoad = _countof(featuresToLoad);
+	pref.numFeaturesToLoad = d3d12Mode ? _countof(featuresToLoad) : _countof(featuresToLoad) - 1;
 
 	// Set log level from settings
 	switch (globals::features::upscaling.settings.streamlineLogLevel) {
@@ -121,9 +141,9 @@ void Streamline::LoadInterposer()
 	pref.logMessageCallback = LoggingCallback;
 	pref.showConsole = false;
 	std::error_code pluginPathError;
-	auto pluginDirAbsolute = std::filesystem::absolute(std::filesystem::path(Streamline::PluginDir), pluginPathError);
+	auto pluginDirAbsolute = std::filesystem::absolute(std::filesystem::path(activePluginDir), pluginPathError);
 	if (pluginPathError)
-		pluginDirAbsolute = std::filesystem::path(Streamline::PluginDir);
+		pluginDirAbsolute = std::filesystem::path(activePluginDir);
 	static std::wstring pluginDirAbsoluteW;
 	pluginDirAbsoluteW = pluginDirAbsolute.wstring();
 	static const wchar_t* pluginPaths[1]{};
@@ -138,6 +158,10 @@ void Streamline::LoadInterposer()
 
 	pref.renderAPI = sl::RenderAPI::eD3D11;
 	pref.flags = sl::PreferenceFlags::eUseManualHooking;
+	if (d3d12Mode) {
+		pref.renderAPI = sl::RenderAPI::eD3D12;
+		pref.flags |= sl::PreferenceFlags::eUseFrameBasedResourceTagging;
+	}
 
 	// Hook up all of the functions exported by the SL Interposer Library
 	slInit = (PFun_slInit*)GetProcAddress(interposer, "slInit");
@@ -149,6 +173,7 @@ void Streamline::LoadInterposer()
 	slAllocateResources = (PFun_slAllocateResources*)GetProcAddress(interposer, "slAllocateResources");
 	slFreeResources = (PFun_slFreeResources*)GetProcAddress(interposer, "slFreeResources");
 	slSetTag = (PFun_slSetTag*)GetProcAddress(interposer, "slSetTag");
+	slSetTagForFrame = (PFun_slSetTagForFrame*)GetProcAddress(interposer, "slSetTagForFrame");
 	slGetFeatureRequirements = (PFun_slGetFeatureRequirements*)GetProcAddress(interposer, "slGetFeatureRequirements");
 	slGetFeatureVersion = (PFun_slGetFeatureVersion*)GetProcAddress(interposer, "slGetFeatureVersion");
 	slUpgradeInterface = (PFun_slUpgradeInterface*)GetProcAddress(interposer, "slUpgradeInterface");
@@ -163,6 +188,8 @@ void Streamline::LoadInterposer()
 	} else {
 		initialized = true;
 		featureDLSS = false;
+		featureDLSSG = false;
+		dlssgEnabled = false;
 		featureReflex = false;
 		featurePCL = false;
 		reflexSupportedOnCurrentAdapter = false;
@@ -170,6 +197,47 @@ void Streamline::LoadInterposer()
 		lastReflexSleepFrame = UINT32_MAX;
 		logger::info("[Streamline] Successfully initialized Streamline");
 	}
+}
+
+void Streamline::Unload()
+{
+	if (initialized) {
+		if (SL_FAILED(result, slShutdown())) {
+			logger::warn("[Streamline] Shutdown failed: {}", magic_enum::enum_name(result));
+		}
+	}
+	if (interposer) {
+		FreeLibrary(interposer);
+	}
+	interposer = nullptr;
+	initialized = false;
+	d3d12Mode = false;
+	featureDLSS = false;
+	featureDLSSG = false;
+	featureReflex = false;
+	featurePCL = false;
+	slDLSSGGetState = nullptr;
+	slDLSSGSetOptions = nullptr;
+	frameToken = nullptr;
+}
+
+bool Streamline::SupportsDLSSG(IDXGIAdapter* a_adapter)
+{
+	if (!initialized) {
+		dlssgSupport = sl::Result::eErrorNotInitialized;
+		return false;
+	}
+
+	DXGI_ADAPTER_DESC adapterDesc;
+	a_adapter->GetDesc(&adapterDesc);
+
+	sl::AdapterInfo adapterInfo;
+	adapterInfo.deviceLUID = (uint8_t*)&adapterDesc.AdapterLuid;
+	adapterInfo.deviceLUIDSizeInBytes = sizeof(LUID);
+
+	dlssgSupport = slIsFeatureSupported(sl::kFeatureDLSS_G, adapterInfo);
+	logger::info("[Streamline] DLSS Frame Generation support: {}", magic_enum::enum_name(dlssgSupport));
+	return dlssgSupport == sl::Result::eOk;
 }
 
 void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
@@ -205,6 +273,9 @@ void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
 	};
 
 	checkFeatureAvailability(sl::kFeatureDLSS, "DLSS", featureDLSS);
+	if (d3d12Mode) {
+		checkFeatureAvailability(sl::kFeatureDLSS_G, "DLSS Frame Generation", featureDLSSG);
+	}
 	if (reflexSupportedOnCurrentAdapter) {
 		checkFeatureAvailability(sl::kFeatureReflex, "Reflex", featureReflex);
 		checkFeatureAvailability(sl::kFeaturePCL, "PCL", featurePCL);
@@ -241,6 +312,12 @@ void Streamline::PostDevice()
 		slGetFeatureFunction(sl::kFeatureDLSS, "slDLSSGetOptimalSettings", (void*&)slDLSSGetOptimalSettings);
 		slGetFeatureFunction(sl::kFeatureDLSS, "slDLSSGetState", (void*&)slDLSSGetState);
 		slGetFeatureFunction(sl::kFeatureDLSS, "slDLSSSetOptions", (void*&)slDLSSSetOptions);
+	}
+
+	if (featureDLSSG) {
+		slGetFeatureFunction(sl::kFeatureDLSS_G, "slDLSSGGetState", (void*&)slDLSSGGetState);
+		slGetFeatureFunction(sl::kFeatureDLSS_G, "slDLSSGSetOptions", (void*&)slDLSSGSetOptions);
+		featureDLSSG = slDLSSGGetState && slDLSSGSetOptions;
 	}
 
 	slReflexGetState = nullptr;
@@ -332,6 +409,9 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport)
 	if (!EnsureFrameToken())
 		return false;
 
+	if (d3d12Mode && constantsFrame == globals::state->frameCount)
+		return true;
+
 	sl::Constants slConstants = {};
 
 	slConstants.cameraAspectRatio = (float)globals::game::graphicsState->screenWidth / (float)globals::game::graphicsState->screenHeight;
@@ -353,12 +433,17 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport)
 	slConstants.cameraViewToClip = *(sl::float4x4*)&cameraViewToClip;
 	slConstants.depthInverted = sl::Boolean::eFalse;
 
-	recalculateCameraMatrices(slConstants);
+	if (d3d12Mode) {
+		SetCameraMatrices(slConstants, cameraViewToClip);
+	} else {
+		recalculateCameraMatrices(slConstants);
+	}
 
 	auto& upscaling = globals::features::upscaling;
+	const bool resetHistory = upscaling.lastUpscaleFrame == globals::state->frameCount ? upscaling.resetHistory : globals::state->ShouldResetHistory();
 	auto jitter = upscaling.jitter;
 	slConstants.jitterOffset = { -jitter.x, -jitter.y };
-	slConstants.reset = upscaling.resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	slConstants.reset = resetHistory ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
 	slConstants.mvecScale = { 1.0f, 1.0f };
 	slConstants.motionVectors3D = sl::Boolean::eFalse;
@@ -373,6 +458,7 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport)
 		return false;
 	}
 
+	constantsFrame = globals::state->frameCount;
 	return true;
 }
 
@@ -485,23 +571,17 @@ void Streamline::SetDLSSOptions(sl::ViewportHandle p_viewport, uint32_t width)
 	}
 }
 
-void Streamline::EvaluateDLSS(sl::ViewportHandle vp, ID3D11Resource* colorIn, ID3D11Resource* colorOut, ID3D11Resource* depth, ID3D11Resource* mvec, const sl::Extent& extentIn, const sl::Extent& extentOut, uint32_t outputWidth)
+bool Streamline::EvaluateDLSS(sl::ViewportHandle vp, sl::Resource& colorIn, sl::Resource& colorOut, sl::Resource& depth, sl::Resource& mvec, const sl::Extent& extentIn, const sl::Extent& extentOut, uint32_t outputWidth, sl::CommandBuffer* commandBuffer)
 {
 	// a minimized window shrinks the targets to 8x8, too small for dlss
 	if (extentIn.width < 16 || extentIn.height < 16 || extentOut.width < 16 || extentOut.height < 16)
-		return;
-
-	auto context = globals::d3d::context;
-
-	sl::Resource colorInRes = { sl::ResourceType::eTex2d, colorIn, 0 };
-	sl::Resource colorOutRes = { sl::ResourceType::eTex2d, colorOut, 0 };
-	sl::Resource depthRes = { sl::ResourceType::eTex2d, depth, 0 };
-	sl::Resource mvecRes = { sl::ResourceType::eTex2d, mvec, 0 };
+		return false;
 
 	if (!CheckFrameConstants(vp))
-		return;
+		return false;
 
 	const bool emitPCLMarkers =
+		!d3d12Mode &&
 		globals::features::upscaling.settings.reflexUseMarkersToOptimize &&
 		reflexOptionsCache.useMarkersToOptimize &&
 		featurePCL;
@@ -524,13 +604,17 @@ void Streamline::EvaluateDLSS(sl::ViewportHandle vp, ID3D11Resource* colorIn, ID
 	SetDLSSOptions(vp, outputWidth);
 
 	sl::ResourceTag tags[] = {
-		{ &colorInRes, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eOnlyValidNow, &extentIn },
-		{ &colorOutRes, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eOnlyValidNow, &extentOut },
-		{ &depthRes, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &extentIn },
-		{ &mvecRes, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &extentIn }
+		{ &colorIn, sl::kBufferTypeScalingInputColor, sl::ResourceLifecycle::eOnlyValidNow, &extentIn },
+		{ &colorOut, sl::kBufferTypeScalingOutputColor, sl::ResourceLifecycle::eOnlyValidNow, &extentOut },
+		{ &depth, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &extentIn },
+		{ &mvec, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &extentIn }
 	};
 
-	slSetTag(vp, tags, _countof(tags), context);
+	if (d3d12Mode) {
+		slSetTagForFrame(*frameToken, vp, tags, _countof(tags), commandBuffer);
+	} else {
+		slSetTag(vp, tags, _countof(tags), commandBuffer);
+	}
 
 	sl::ViewportHandle view(vp);
 	const sl::BaseStructure* inputs[] = { &view };
@@ -540,7 +624,7 @@ void Streamline::EvaluateDLSS(sl::ViewportHandle vp, ID3D11Resource* colorIn, ID
 		state->BeginPerfEvent("DLSS Evaluate");
 
 	emitPCLMarker(sl::PCLMarker::eRenderSubmitStart, "DLSS-EvaluateStart", 0);
-	sl::Result evalResult = slEvaluateFeature(sl::kFeatureDLSS, *frameToken, inputs, _countof(inputs), context);
+	sl::Result evalResult = slEvaluateFeature(sl::kFeatureDLSS, *frameToken, inputs, _countof(inputs), commandBuffer);
 	emitPCLMarker(sl::PCLMarker::eRenderSubmitEnd, "DLSS-EvaluateEnd", 1);
 
 	if (state->frameAnnotations)
@@ -550,7 +634,9 @@ void Streamline::EvaluateDLSS(sl::ViewportHandle vp, ID3D11Resource* colorIn, ID
 		static Util::OnceFlag evalErrorLogged;
 		if (evalErrorLogged.First())
 			logger::error("[Streamline] slEvaluateFeature failed result={}", (int)evalResult);
+		return false;
 	}
+	return true;
 }
 
 void Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_motionVectors)
@@ -570,7 +656,141 @@ void Streamline::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_m
 	sl::Extent extentIn{ 0, 0, (uint)renderSize.x, (uint)renderSize.y };
 	sl::Extent extentOut{ 0, 0, (uint)screenSize.x, (uint)screenSize.y };
 
-	EvaluateDLSS(viewport, a_upscalingTexture, colorOut, REX::W32::AsReal(depthTexture.texture), a_motionVectors, extentIn, extentOut, (uint)screenSize.x);
+	if (d3d12Mode) {
+		UpscaleD3D12(a_upscalingTexture, extentIn, extentOut);
+		return;
+	}
+
+	sl::Resource colorInRes = { sl::ResourceType::eTex2d, a_upscalingTexture, 0 };
+	sl::Resource colorOutRes = { sl::ResourceType::eTex2d, colorOut, 0 };
+	sl::Resource depthRes = { sl::ResourceType::eTex2d, REX::W32::AsReal(depthTexture.texture), 0 };
+	sl::Resource mvecRes = { sl::ResourceType::eTex2d, a_motionVectors, 0 };
+
+	EvaluateDLSS(viewport, colorInRes, colorOutRes, depthRes, mvecRes, extentIn, extentOut, (uint)screenSize.x, globals::d3d::context);
+}
+
+void Streamline::UpscaleD3D12(ID3D11Resource* a_upscalingTexture, const sl::Extent& a_extentIn, const sl::Extent& a_extentOut)
+{
+	auto& upscaling = globals::features::upscaling;
+	auto& swapChain = upscaling.dx12SwapChain;
+	auto context = globals::d3d::context;
+
+	bool upscaled = false;
+	if (upscaling.sharedInputsCopied) {
+		const D3D11_BOX renderBox{ 0, 0, 0, a_extentIn.width, a_extentIn.height, 1 };
+		context->CopySubresourceRegion(swapChain.dlssInputShared12->resource11, 0, 0, 0, 0, a_upscalingTexture, 0, &renderBox);
+
+		sl::Resource colorInRes = { sl::ResourceType::eTex2d, swapChain.dlssInputShared12->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+		sl::Resource colorOutRes = { sl::ResourceType::eTex2d, swapChain.dlssOutputShared12->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+		sl::Resource depthRes = { sl::ResourceType::eTex2d, swapChain.depthBufferShared12->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+		sl::Resource mvecRes = { sl::ResourceType::eTex2d, swapChain.motionVectorBufferShared12->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+
+		auto* commandList = swapChain.BeginUpscale();
+		upscaled = EvaluateDLSS(viewport, colorInRes, colorOutRes, depthRes, mvecRes, a_extentIn, a_extentOut, a_extentOut.width, commandList);
+		swapChain.EndUpscale();
+	}
+
+	if (!upscaled) {
+		context->CopyResource(swapChain.dlssOutputShared12->resource11, a_upscalingTexture);
+	}
+}
+
+void Streamline::SetDLSSGEnabled(bool a_enabled)
+{
+	if (dlssgEnabled == a_enabled) {
+		return;
+	}
+
+	sl::DLSSGOptions options{};
+	options.mode = a_enabled ? sl::DLSSGMode::eOn : sl::DLSSGMode::eOff;
+	options.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
+	auto& enableUserInterfaceRecomposition = options.bReserved16;
+	enableUserInterfaceRecomposition = sl::Boolean::eTrue;
+	if (SL_FAILED(result, slDLSSGSetOptions(viewport, options))) {
+		static Util::OnceFlag optionsErrorLogged;
+		if (optionsErrorLogged.First()) {
+			logger::error("[Streamline] Could not switch DLSS Frame Generation: {}", magic_enum::enum_name(result));
+		}
+		return;
+	}
+	dlssgEnabled = a_enabled;
+	dlssgResourcesHeld = dlssgResourcesHeld || a_enabled;
+}
+
+void Streamline::PrepareDLSSGPresent(ID3D12GraphicsCommandList* a_commandList, bool a_useFrameGeneration)
+{
+	auto& upscaling = globals::features::upscaling;
+	auto& swapChain = upscaling.dx12SwapChain;
+
+	if (!a_useFrameGeneration) {
+		dlssgStatus = sl::DLSSGStatus::eOk;
+	}
+
+	if (dlssgEnabled) {
+		sl::DLSSGState state{};
+		if (slDLSSGGetState(viewport, state, nullptr) == sl::Result::eOk) {
+			dlssgMinimumSize = state.minWidthOrHeight;
+			if (state.status != sl::DLSSGStatus::eOk && a_useFrameGeneration) {
+				dlssgStatus = state.status;
+				logger::error("[Streamline] DLSS Frame Generation paused, status: 0x{:x}", std::to_underlying(dlssgStatus));
+			}
+		}
+	}
+
+	if (dlssgResourcesHeld && !dlssgEnabled && !upscaling.settings.frameGenerationMode) {
+		swapChain.WaitForIdle();
+		if (SL_FAILED(result, slFreeResources(sl::kFeatureDLSS_G, viewport))) {
+			logger::warn("[Streamline] Could not free DLSS Frame Generation memory: {}", magic_enum::enum_name(result));
+		}
+		dlssgResourcesHeld = false;
+	}
+
+	const float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
+	const float2 renderSize = screenSize * upscaling.resolutionScale;
+	const sl::Extent renderExtent{ 0, 0, (uint)renderSize.x, (uint)renderSize.y };
+	const sl::Extent displayExtent{ 0, 0, swapChain.swapChainDesc.Width, swapChain.swapChainDesc.Height };
+
+	const bool largeEnough = std::min(displayExtent.width, displayExtent.height) >= dlssgMinimumSize;
+
+	if (!CheckFrameConstants(viewport) || !a_useFrameGeneration || !largeEnough || dlssgStatus != sl::DLSSGStatus::eOk) {
+		SetDLSSGEnabled(false);
+		return;
+	}
+
+	sl::Resource depthRes = { sl::ResourceType::eTex2d, swapChain.depthBufferShared12->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+	sl::Resource mvecRes = { sl::ResourceType::eTex2d, swapChain.motionVectorBufferShared12->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+	sl::Resource hudlessRes = { sl::ResourceType::eTex2d, swapChain.swapChainBufferWrapped->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+	sl::Resource uiRes = { sl::ResourceType::eTex2d, swapChain.uiBufferWrapped->resource.get(), D3D12_RESOURCE_STATE_COMMON };
+
+	sl::ResourceTag tags[] = {
+		{ &depthRes, sl::kBufferTypeDepth, sl::ResourceLifecycle::eValidUntilPresent, &renderExtent },
+		{ &mvecRes, sl::kBufferTypeMotionVectors, sl::ResourceLifecycle::eValidUntilPresent, &renderExtent },
+		{ &hudlessRes, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eValidUntilPresent, &displayExtent },
+		{ &uiRes, sl::kBufferTypeUIColorAndAlpha, sl::ResourceLifecycle::eValidUntilPresent, &displayExtent }
+	};
+
+	const sl::Result tagResult = slSetTagForFrame(*frameToken, viewport, tags, _countof(tags), a_commandList);
+	if (tagResult != sl::Result::eOk) {
+		static Util::OnceFlag tagErrorLogged;
+		if (tagErrorLogged.First()) {
+			logger::error("[Streamline] Could not tag the DLSS Frame Generation inputs: {}", magic_enum::enum_name(tagResult));
+		}
+	}
+	SetDLSSGEnabled(tagResult == sl::Result::eOk);
+}
+
+void Streamline::SetPCLMarker(sl::PCLMarker a_marker)
+{
+	if (!featurePCL || !EnsureFrameToken()) {
+		return;
+	}
+
+	if (SL_FAILED(result, slPCLSetMarker(a_marker, *frameToken))) {
+		static Util::OnceFlag markerErrorLogged;
+		if (markerErrorLogged.First()) {
+			logger::warn("[Streamline] Latency marker {} failed: {}", magic_enum::enum_name(a_marker), magic_enum::enum_name(result));
+		}
+	}
 }
 
 void Streamline::UpdateReflex()
@@ -598,7 +818,7 @@ void Streamline::UpdateReflex()
 	};
 
 	const auto& upscaling = globals::features::upscaling;
-	const bool reflexBlockedByFrameGeneration = upscaling.IsFrameGenerationDx12PathActive();
+	const bool reflexBlockedByFrameGeneration = upscaling.IsFrameGenerationDx12PathActive() && !upscaling.dlssgSwapChainActive;
 	if (reflexBlockedByFrameGeneration) {
 		sl::ReflexOptions disabledOptions{};
 		disabledOptions.mode = sl::ReflexMode::eOff;
@@ -611,7 +831,7 @@ void Streamline::UpdateReflex()
 	auto& settings = globals::features::upscaling.settings;
 
 	sl::ReflexOptions options{};
-	if (!settings.reflexLowLatencyMode) {
+	if (!settings.reflexLowLatencyMode && !upscaling.dlssgSwapChainActive) {
 		options.mode = sl::ReflexMode::eOff;
 	} else {
 		options.mode = settings.reflexLowLatencyBoost ? sl::ReflexMode::eLowLatencyWithBoost : sl::ReflexMode::eLowLatency;
@@ -648,6 +868,10 @@ void Streamline::UpdateReflex()
 	if (SL_FAILED(result, slReflexSleep(*frameToken))) {
 		logger::warn("[Streamline] Reflex sleep call failed: {}", magic_enum::enum_name(result));
 	}
+
+	if (upscaling.dlssgSwapChainActive) {
+		SetPCLMarker(sl::PCLMarker::eSimulationStart);
+	}
 }
 
 /**
@@ -657,6 +881,10 @@ void Streamline::UpdateReflex()
  */
 void Streamline::DestroyDLSSResources()
 {
+	if (d3d12Mode) {
+		globals::features::upscaling.dx12SwapChain.WaitForIdle();
+	}
+
 	sl::DLSSOptions dlssOptions{};
 	dlssOptions.mode = sl::DLSSMode::eOff;
 

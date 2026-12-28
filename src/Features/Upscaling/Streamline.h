@@ -14,6 +14,7 @@
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
+#include <sl_dlss_g.h>
 #include <sl_matrix_helpers.h>
 #include <sl_reflex.h>
 #include <sl_version.h>
@@ -24,6 +25,7 @@ class Streamline
 {
 public:
 	static constexpr const wchar_t* PluginDir = L"Data\\Shaders\\Upscaling\\Streamline";
+	static constexpr const wchar_t* DLSSGPluginDir = L"Data\\Shaders\\Upscaling\\Streamline-DLSSG";
 
 	Streamline() = default;
 
@@ -33,8 +35,10 @@ public:
 	bool enabledAtBoot = false;
 	bool initialized = false;
 	bool triedInitialization = false;
+	bool d3d12Mode = false;
 
 	bool featureDLSS = false;
+	bool featureDLSSG = false;
 	bool featureReflex = false;
 	bool featurePCL = false;
 	bool reflexSupportedOnCurrentAdapter = false;
@@ -53,6 +57,7 @@ public:
 	PFun_slAllocateResources* slAllocateResources{};
 	PFun_slFreeResources* slFreeResources{};
 	PFun_slSetTag* slSetTag{};
+	PFun_slSetTagForFrame* slSetTagForFrame{};
 	PFun_slGetFeatureRequirements* slGetFeatureRequirements{};
 	PFun_slGetFeatureVersion* slGetFeatureVersion{};
 	PFun_slUpgradeInterface* slUpgradeInterface{};
@@ -66,6 +71,15 @@ public:
 	PFun_slDLSSGetOptimalSettings* slDLSSGetOptimalSettings{};
 	PFun_slDLSSGetState* slDLSSGetState{};
 	PFun_slDLSSSetOptions* slDLSSSetOptions{};
+
+	PFun_slDLSSGGetState* slDLSSGGetState{};
+	PFun_slDLSSGSetOptions* slDLSSGSetOptions{};
+
+	bool dlssgEnabled = false;
+	bool dlssgResourcesHeld = false;
+	sl::Result dlssgSupport = sl::Result::eOk;
+	sl::DLSSGStatus dlssgStatus = sl::DLSSGStatus::eOk;
+	uint32_t dlssgMinimumSize = 0;
 
 	// Reflex specific functions
 	PFun_slReflexGetState* slReflexGetState{};
@@ -87,6 +101,7 @@ public:
 	};
 	ReflexOptionsCache reflexOptionsCache{};
 	uint32_t lastReflexSleepFrame = UINT32_MAX;
+	uint32_t constantsFrame = UINT32_MAX;
 
 	/**
 	 * @brief Executes DLSS evaluation for a single viewport with the given resources.
@@ -98,14 +113,38 @@ public:
 	 * @param extentIn Input resolution extent.
 	 * @param extentOut Output resolution extent.
 	 * @param outputWidth Target output width for DLSS options.
+	 * @param commandBuffer D3D11 context, or the open D3D12 command list in D3D12 mode.
+	 * @return True if DLSS wrote colorOut.
 	 */
-	void EvaluateDLSS(sl::ViewportHandle vp, ID3D11Resource* colorIn, ID3D11Resource* colorOut, ID3D11Resource* depth, ID3D11Resource* mvec, const sl::Extent& extentIn, const sl::Extent& extentOut, uint32_t outputWidth);
+	bool EvaluateDLSS(sl::ViewportHandle vp, sl::Resource& colorIn, sl::Resource& colorOut, sl::Resource& depth, sl::Resource& mvec, const sl::Extent& extentIn, const sl::Extent& extentOut, uint32_t outputWidth, sl::CommandBuffer* commandBuffer);
 
 	// Cached DLL version info for Streamline plugin directory
 	static std::vector<std::pair<std::string, std::string>> dllVersions;
 
-	/** @brief Loads the Streamline interposer DLL and initializes the SDK with feature preferences. */
-	void LoadInterposer();
+	/**
+	 * @brief Loads the Streamline interposer DLL and initializes the SDK with feature preferences.
+	 * @param a_d3d12Mode Load the DLSS Frame Generation set for D3D12 instead of the D3D11 set.
+	 */
+	void LoadInterposer(bool a_d3d12Mode);
+
+	/** @brief Shuts Streamline down and unloads its interposer, so the other set can be loaded. */
+	void Unload();
+
+	/** @brief Returns whether the adapter, driver and Windows settings allow DLSS Frame Generation. */
+	bool SupportsDLSSG(IDXGIAdapter* a_adapter);
+
+	/** @brief Switches DLSS Frame Generation on or off. */
+	void SetDLSSGEnabled(bool a_enabled);
+
+	/**
+	 * @brief Sets the constants and tags the inputs of DLSS Frame Generation for the frame about to be presented.
+	 * @param a_commandList Open command list that executes before Present.
+	 * @param a_useFrameGeneration Whether this frame gets a generated frame.
+	 */
+	void PrepareDLSSGPresent(ID3D12GraphicsCommandList* a_commandList, bool a_useFrameGeneration);
+
+	/** @brief Sends a latency marker for the current frame. */
+	void SetPCLMarker(sl::PCLMarker a_marker);
 
 	/**
 	 * @brief Queries available Streamline features (DLSS, Reflex, PCL) on the given adapter.
@@ -145,6 +184,15 @@ public:
 	 * @param a_motionVectors Per-pixel motion vectors for temporal reprojection.
 	 */
 	void Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_motionVectors);
+
+	/**
+	 * @brief Runs DLSS on the D3D12 device, writing DX12SwapChain::dlssOutputShared12.
+	 * @param a_upscalingTexture The input color texture to upscale.
+	 * @param a_extentIn Render resolution.
+	 * @param a_extentOut Output resolution.
+	 */
+	void UpscaleD3D12(ID3D11Resource* a_upscalingTexture, const sl::Extent& a_extentIn, const sl::Extent& a_extentOut);
+
 	/** @brief Updates Reflex latency reduction state and performs the Reflex sleep call. */
 	void UpdateReflex();
 

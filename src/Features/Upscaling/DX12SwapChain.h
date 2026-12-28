@@ -66,16 +66,27 @@ public:
 	winrt::com_ptr<ID3D12CommandAllocator> commandAllocators[2];
 	winrt::com_ptr<ID3D12GraphicsCommandList4> commandLists[2];
 
+	winrt::com_ptr<ID3D12Device> streamlineDevice;
+	winrt::com_ptr<IDXGIFactory4> streamlineFactory;
+
+	winrt::com_ptr<ID3D12CommandAllocator> upscaleAllocators[2];
+	winrt::com_ptr<ID3D12GraphicsCommandList4> upscaleLists[2];
+	UINT64 upscaleFenceValues[2] = { 0, 0 };
+	UINT upscaleIndex = 0;
+
 	IDXGISwapChain4* swapChain;
 
 	DXGI_SWAP_CHAIN_DESC1 swapChainDesc;
 
 	WrappedResource* swapChainBufferWrapped;
 	WrappedResource* uiBufferWrapped;
+	WrappedResource* composedBufferWrapped = nullptr;
 
 	// D3D12 interop resources for frame generation
 	WrappedResource* depthBufferShared12 = nullptr;
 	WrappedResource* motionVectorBufferShared12 = nullptr;
+	WrappedResource* dlssInputShared12 = nullptr;
+	WrappedResource* dlssOutputShared12 = nullptr;
 
 	winrt::com_ptr<ID3D11Device5> d3d11Device;
 	winrt::com_ptr<ID3D11DeviceContext4> d3d11Context;
@@ -100,6 +111,19 @@ public:
 	DXGISwapChainProxy* swapChainProxy = nullptr;
 
 	void CreateD3D12Device(IDXGIAdapter* a_adapter);
+
+	/** @brief Binds Streamline to the D3D12 device for DLSS Frame Generation, or returns it to D3D11 if that fails. */
+	bool BindStreamline(IDXGIAdapter* a_adapter);
+
+	/** @brief Hands the frame to D3D12 and opens the command list DLSS records into. */
+	ID3D12GraphicsCommandList* BeginUpscale();
+
+	/** @brief Submits the DLSS command list and hands the frame back to D3D11. */
+	void EndUpscale();
+
+	/** @brief Blocks until D3D12 has finished all submitted work. */
+	void WaitForIdle();
+
 	void CreateSwapChain(IDXGIAdapter* adapter, DXGI_SWAP_CHAIN_DESC swapChainDesc);
 
 	void CreateInterop();

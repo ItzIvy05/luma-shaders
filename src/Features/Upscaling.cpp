@@ -34,6 +34,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	frameLimitMode,
 	frameGenerationMode,
 	frameGenerationForceEnable,
+	frameGenerationBackend,
 	frameGenerationAllowInMenus,
 	streamlineLogLevel,
 	sharpnessFSR,
@@ -74,8 +75,6 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 	globals::state->SetAdapterDescription(adapterDesc.Description);
 
 	auto& upscaling = globals::features::upscaling;
-	upscaling.LoadUpscalingSDKs();
-
 	// FLIP_DISCARD requires BufferCount >= 2 and a flip-model-compatible (non-sRGB) format.
 	pSwapChainDesc->SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 	if (pSwapChainDesc->BufferCount < 2)
@@ -110,6 +109,8 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 			shouldProxy = false;
 	}
 
+	upscaling.LoadUpscalingSDKs(pAdapter, shouldProxy && upscaling.settings.frameGenerationBackend == (uint)Upscaling::FrameGenerationBackend::kDLSSG);
+
 	upscaling.lowRefreshRate = refreshRate < 120;
 	upscaling.isWindowed = pSwapChainDesc->Windowed;
 
@@ -140,7 +141,7 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 
 			upscaling.d3d12SwapChainActive = true;
 
-			if (upscaling.IsBackendInitialized()) {
+			if (upscaling.IsBackendInitialized() && !upscaling.dlssgSwapChainActive) {
 				upscaling.UpgradeBackendInterface((void**)&(*ppDevice));
 				// Don't wrap the swap chain with Streamline when using the D3D12
 				// proxy.  The proxy's GetDevice() returns the D3D11 device for
@@ -313,8 +314,11 @@ void Upscaling::DrawSettings()
 	ImGui::SeparatorText(T(TKEY("frame_generation"), "Frame Generation"));
 	ImGui::Text("%s", T(TKEY("frame_generation_desc"),
 						  "Frame Generation interpolates real frames with generated ones for a smoother experience"));
-	ImGui::Text("%s", T(TKEY("frame_generation_tech"),
-						  "Uses AMD FSR Frame Generation technology"));
+	if (dlssgSwapChainActive) {
+		ImGui::Text("%s", T(TKEY("frame_generation_tech_dlssg"), "Uses NVIDIA DLSS Frame Generation technology"));
+	} else {
+		ImGui::Text("%s", T(TKEY("frame_generation_tech"), "Uses AMD FSR Frame Generation technology"));
+	}
 	if (HasFrameGenModule())
 		ImGui::Text("%s", T(TKEY("frame_generation_available"),
 							  "AMD FSR Frame Generation is available."));
@@ -353,6 +357,26 @@ void Upscaling::DrawSettings()
 	if (ImGui::Checkbox(T(TKEY("frame_generation"), "Frame Generation"), &fgEnabled))
 		settings.frameGenerationMode = fgEnabled ? 1 : 0;
 
+	if (streamline.reflexSupportedOnCurrentAdapter) {
+		const char* backends[] = { T(TKEY("frame_generation_backend_fsr"), "AMD FSR"), T(TKEY("frame_generation_backend_dlssg"), "NVIDIA DLSS (RTX 40 or newer)") };
+		int backend = static_cast<int>(settings.frameGenerationBackend);
+		if (ImGui::Combo(T(TKEY("frame_generation_backend"), "Frame Generation Type"), &backend, backends, IM_ARRAYSIZE(backends))) {
+			settings.frameGenerationBackend = static_cast<uint>(backend);
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(T(TKEY("frame_generation_backend_tooltip"), "NVIDIA runs together with Reflex for less input delay, but also moves DLSS to DirectX 12, which costs a little performance.\nChanging this requires a restart."));
+		}
+
+		const bool dlssgSelected = settings.frameGenerationBackend == (uint)FrameGenerationBackend::kDLSSG;
+		if (frameGenerationDx12PathActive && dlssgSelected && streamline.dlssgSupport == sl::Result::eErrorOSDisabledHWS) {
+			Util::Text::Warning("%s", T(TKEY("frame_generation_dlssg_needs_hags"), "NVIDIA needs Hardware-accelerated GPU scheduling, which is off in the Windows graphics settings. Using AMD FSR."));
+		} else if (frameGenerationDx12PathActive && dlssgSelected && streamline.dlssgSupport != sl::Result::eOk) {
+			Util::Text::Warning("%s", T(TKEY("frame_generation_dlssg_unavailable"), "NVIDIA DLSS Frame Generation is not available on this system. Using AMD FSR."));
+		} else if (frameGenerationDx12PathActive && dlssgSelected != dlssgSwapChainActive) {
+			Util::Text::Warning("%s", T(TKEY("frame_generation_backend_restart"), "Restart the game to switch the frame generation type."));
+		}
+	}
+
 	if (!frameGenerationDx12PathActive)
 		ImGui::BeginDisabled();
 
@@ -376,12 +400,16 @@ void Upscaling::DrawSettings()
 
 	if (streamline.reflexSupportedOnCurrentAdapter) {
 		ImGui::SeparatorText(T(TKEY("nvidia_reflex"), "NVIDIA Reflex"));
-		const bool reflexBlockedByFrameGeneration = frameGenerationDx12PathActive;
+		const bool reflexBlockedByFrameGeneration = frameGenerationDx12PathActive && !dlssgSwapChainActive;
 		const bool reflexAvailable = streamline.initialized && streamline.featureReflex;
 		const bool reflexControlsAvailable = reflexAvailable && !reflexBlockedByFrameGeneration;
 		const bool markerOptimizationAvailable = reflexControlsAvailable && streamline.featurePCL;
 		if (reflexBlockedByFrameGeneration) {
 			ImGui::TextDisabled("%s", T(TKEY("reflex_blocked_by_fg"), "Reflex is unavailable while the DX12 frame-generation swapchain is active."));
+		}
+
+		if (dlssgSwapChainActive) {
+			ImGui::TextDisabled("%s", T(TKEY("reflex_forced_by_dlssg"), "NVIDIA DLSS Frame Generation keeps Low Latency Mode on."));
 		}
 
 		if (!reflexAvailable) {
@@ -474,7 +502,7 @@ void Upscaling::DrawDebugSection()
 
 	ImGui::Separator();
 	Util::DrawDllVersionTable(T(TKEY("amd_dlls_title"), "AMD FidelityFX DLLs (click to open folder)"), FidelityFX::PluginDir, FidelityFX::dllVersions, "ffx_dll_versions");
-	Util::DrawDllVersionTable(T(TKEY("nvidia_dlls_title"), "NVIDIA Streamline DLLs (click to open folder)"), Streamline::PluginDir, Streamline::dllVersions, "sl_dll_versions");
+	Util::DrawDllVersionTable(T(TKEY("nvidia_dlls_title"), "NVIDIA Streamline DLLs (click to open folder)"), streamline.d3d12Mode ? Streamline::DLSSGPluginDir : Streamline::PluginDir, Streamline::dllVersions, "sl_dll_versions");
 }
 
 void Upscaling::SaveSettings(json& o_json)
@@ -514,6 +542,10 @@ void Upscaling::LoadSettings(json& o_json)
 	if (settings.qualityMode > 4) {
 		logger::warn("[Upscaling] Loaded qualityMode {} out of range, clamping to 4 (Ultra Performance)", settings.qualityMode);
 		settings.qualityMode = 4;
+	}
+	if (settings.frameGenerationBackend > static_cast<uint>(FrameGenerationBackend::kDLSSG)) {
+		logger::warn("[Upscaling] Loaded frameGenerationBackend {} out of range, resetting to 0 (AMD FSR)", settings.frameGenerationBackend);
+		settings.frameGenerationBackend = static_cast<uint>(FrameGenerationBackend::kFSR);
 	}
 	const float originalReflexFPSLimit = settings.reflexFPSLimit;
 	if (!std::isfinite(settings.reflexFPSLimit)) {
@@ -1058,6 +1090,10 @@ void Upscaling::SetupResources()
 		dx12SwapChain.CreateSharedResources();
 
 	copyDepthToSharedBufferPS.attach((ID3D11PixelShader*)Util::CompileShader(L"Data\\Shaders\\Upscaling\\CopyDepthToSharedBufferPS.hlsl", { { "PSHADER", "" } }, "ps_5_0"));
+
+	if (dlssgSwapChainActive) {
+		composeUICS.attach((ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\Upscaling\\ComposeUICS.hlsl", {}, "cs_5_0"));
+	}
 }
 
 void Upscaling::ClearShaderCache()
@@ -1144,6 +1180,40 @@ bool Upscaling::CopySharedD3D12Resources()
 	return true;
 }
 
+bool Upscaling::ComposeUIForDLSSG()
+{
+	if (!composeUICS) {
+		return false;
+	}
+
+	auto context = globals::d3d::context;
+	globals::profiler->BeginPass("Upscaling::ComposeUI");
+
+	winrt::com_ptr<ID3D11RenderTargetView> savedRTV;
+	winrt::com_ptr<ID3D11DepthStencilView> savedDSV;
+	context->OMGetRenderTargets(1, savedRTV.put(), savedDSV.put());
+	context->OMSetRenderTargets(0, nullptr, nullptr);
+
+	ID3D11ShaderResourceView* srvs[2] = { dx12SwapChain.swapChainBufferWrapped->srv, dx12SwapChain.uiBufferWrapped->srv };
+	context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
+	context->CSSetUnorderedAccessViews(0, 1, &dx12SwapChain.composedBufferWrapped->uav, nullptr);
+	context->CSSetShader(composeUICS.get(), nullptr, 0);
+
+	context->Dispatch((dx12SwapChain.swapChainDesc.Width + 7) / 8, (dx12SwapChain.swapChainDesc.Height + 7) / 8, 1);
+
+	ID3D11ShaderResourceView* nullSRVs[2] = { nullptr, nullptr };
+	context->CSSetShaderResources(0, ARRAYSIZE(nullSRVs), nullSRVs);
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+
+	ID3D11RenderTargetView* restoredRTV = savedRTV.get();
+	context->OMSetRenderTargets(1, &restoredRTV, savedDSV.get());
+
+	globals::profiler->EndPass();
+	return true;
+}
+
 void UpdateCameraData()
 {
 	using func_t = decltype(&UpdateCameraData);
@@ -1204,13 +1274,15 @@ void Upscaling::TimerSleepQPC(int64_t targetQPC, int64_t frequency)
 void Upscaling::FrameLimiter()
 {
 	if (d3d12SwapChainActive) {
-		// Use frame latency waitable object if available for better frame pacing
-		HANDLE waitableObject = GetFrameLatencyWaitableObject();
+		if (!dlssgSwapChainActive) {
+			// Use frame latency waitable object if available for better frame pacing
+			HANDLE waitableObject = GetFrameLatencyWaitableObject();
 
-		// Wait for the next frame presentation slot
-		// (bounded so a lost swapchain cannot block the render thread forever)
-		static constexpr DWORD kFrameLatencyWaitTimeoutMs = 1000;
-		WaitForSingleObject(waitableObject, kFrameLatencyWaitTimeoutMs);
+			// Wait for the next frame presentation slot
+			// (bounded so a lost swapchain cannot block the render thread forever)
+			static constexpr DWORD kFrameLatencyWaitTimeoutMs = 1000;
+			WaitForSingleObject(waitableObject, kFrameLatencyWaitTimeoutMs);
+		}
 
 		if (settings.frameLimitMode) {
 			static constexpr int64_t kNanosecondsPerSecond = 1000000000LL;
@@ -1306,7 +1378,8 @@ bool Upscaling::IsFrameGenerationDx12PathActive() const
 
 bool Upscaling::IsFrameGenerationActive() const
 {
-	return IsFrameGenerationDx12PathActive() && settings.frameGenerationMode && fidelityFX.isFrameGenActive;
+	const bool providerActive = dlssgSwapChainActive ? streamline.dlssgEnabled : fidelityFX.isFrameGenActive;
+	return IsFrameGenerationDx12PathActive() && settings.frameGenerationMode && providerActive;
 }
 
 bool Upscaling::ShouldPrepareFrameGeneration() const
@@ -1337,11 +1410,19 @@ bool Upscaling::IsUpscalingActive() const
 }
 
 // Unified interface methods
-void Upscaling::LoadUpscalingSDKs()
+void Upscaling::LoadUpscalingSDKs(IDXGIAdapter* a_adapter, bool a_requestDLSSG)
 {
 	// Initialize upscaling SDK components during plugin startup
 	// This ensures all SDKs are available before any D3D device creation
-	streamline.LoadInterposer();
+	if (a_requestDLSSG) {
+		streamline.LoadInterposer(true);
+		if (!streamline.SupportsDLSSG(a_adapter)) {
+			streamline.Unload();
+		}
+	}
+	if (!streamline.initialized) {
+		streamline.LoadInterposer(false);
+	}
 	fidelityFX.LoadFFX();  // Only for frame generation now
 }
 
@@ -1681,6 +1762,13 @@ void Upscaling::ApplySharpening()
 	if (!sharpenerTexture)
 		return;
 
+	ID3D11Resource* upscaledTexture = sharpenerTexture->resource.get();
+	ID3D11ShaderResourceView* upscaledSRV = sharpenerTexture->srv.get();
+	if (dlssgSwapChainActive) {
+		upscaledTexture = dx12SwapChain.dlssOutputShared12->resource11;
+		upscaledSRV = dx12SwapChain.dlssOutputShared12->srv;
+	}
+
 	auto context = globals::d3d::context;
 	auto renderer = globals::game::renderer;
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
@@ -1697,12 +1785,12 @@ void Upscaling::ApplySharpening()
 		float currentSharpness = (-2.0f * settings.sharpnessDLSS) + 2.0f;
 		currentSharpness = exp2(-currentSharpness);
 
-		// DLSS has already written to sharpenerTexture; sharpen directly into kMAIN.UAV.
-		if (!rcas.ApplySharpen(sharpenerTexture->srv.get(), REX::W32::AsReal(main.UAV), currentSharpness))
-			context->CopyResource(REX::W32::AsReal(main.texture), sharpenerTexture->resource.get());
+		// DLSS has already written to upscaledTexture; sharpen directly into kMAIN.UAV.
+		if (!rcas.ApplySharpen(upscaledSRV, REX::W32::AsReal(main.UAV), currentSharpness))
+			context->CopyResource(REX::W32::AsReal(main.texture), upscaledTexture);
 	} else {
 		// Sharpening is disabled: resolve the DLSS output without altering it.
-		context->CopyResource(REX::W32::AsReal(main.texture), sharpenerTexture->resource.get());
+		context->CopyResource(REX::W32::AsReal(main.texture), upscaledTexture);
 	}
 
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
@@ -1710,6 +1798,11 @@ void Upscaling::ApplySharpening()
 
 void Upscaling::Main_UpdateJitter::thunk(RE::BSGraphics::State* a_state)
 {
+	if (globals::features::upscaling.dlssgSwapChainActive) {
+		globals::features::upscaling.streamline.SetPCLMarker(sl::PCLMarker::eSimulationEnd);
+		globals::features::upscaling.streamline.SetPCLMarker(sl::PCLMarker::eRenderSubmitStart);
+	}
+
 	globals::features::upscaling.ConfigureTAA();
 	func(a_state);
 	globals::features::upscaling.ConfigureUpscaling(a_state);
@@ -1745,7 +1838,9 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 		globals::features::effects11.DrawBeforeUpscaling();
 
 	const bool prepareFrameGeneration = upscaling.ShouldPrepareFrameGeneration();
-	upscaling.frameGenerationPrepared = prepareFrameGeneration && upscaling.CopySharedD3D12Resources();
+	const bool upscaleOnD3D12 = upscaling.dlssgSwapChainActive && upscaleMethod == UpscaleMethod::kDLSS;
+	upscaling.sharedInputsCopied = (prepareFrameGeneration || upscaleOnD3D12) && upscaling.CopySharedD3D12Resources();
+	upscaling.frameGenerationPrepared = prepareFrameGeneration && upscaling.sharedInputsCopied && (!upscaling.dlssgSwapChainActive || upscaling.composeUICS);
 
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA)
 		upscaling.PerformUpscaling();
