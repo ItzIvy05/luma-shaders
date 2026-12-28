@@ -1181,6 +1181,8 @@ void SceneWidgetBinding::Guard::EnableOverride()
 
 bool SceneWidgetBinding::Guard::TryEnableOverrideFromGesture()
 {
+	if (Util::AreSettingsShowingDefaults())
+		return false;
 	// Only states where the left checkbox is off and ticking it starts editing.
 	if (state != State::Paused && state != State::Absent && state != State::Overwritten &&
 		state != State::Deleted)
