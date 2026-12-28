@@ -44,6 +44,8 @@ namespace SharedData
 		float RcpPreExposure;
 		float PreviousPreExposure;
 		float PreExposureHistoryRatio;
+		float3 WorldEyePosition;
+		bool FirstPersonView;
 	};
 
 	struct GrassLightingSettings
@@ -847,12 +849,17 @@ namespace SharedData
 		return float4(color, z - blendedAbove);
 	}
 
+	float3 GetWorldEyePosition()
+	{
+		return FirstPersonView ? WorldEyePosition : FrameBuffer::CameraPosAdjust.xyz;
+	}
+
 	// Returns water data for the tile containing worldPosition (camera-relative XY).
 	float4 GetWaterData(float3 worldPosition)
 	{
 		// floor keeps negative coordinates and cell borders exact
-		float2 absolutePosition = worldPosition.xy + FrameBuffer::CameraPosAdjust.xy;
-		int2 cellInt = (int2)(floor(absolutePosition / 4096.0) - floor(FrameBuffer::CameraPosAdjust.xy / 4096.0)) + 2;  // 5x5 cell grid
+		float2 eyePosition = GetWorldEyePosition().xy;
+		int2 cellInt = (int2)(floor((worldPosition.xy + eyePosition) / 4096.0) - floor(eyePosition / 4096.0)) + 2;  // 5x5 cell grid
 
 		uint waterTile = (uint)clamp(cellInt.x + (cellInt.y * 5), 0, 24);  // remap xy to 0-24
 

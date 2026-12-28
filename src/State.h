@@ -135,6 +135,8 @@ public:
 	void SetPostProcessingFallback(bool fallback);
 	bool IsPostProcessingFallback() const { return postProcessingFallback; }
 
+	void SetFirstPersonView(bool firstPersonView);
+
 	/**
 	 * @brief Dispatches the HDR tonemap pass to the resolved owner.
 	 * @param a_input Render target holding the scene color to tonemap.

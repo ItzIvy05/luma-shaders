@@ -877,9 +877,12 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 
 void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 {
-	auto& permutationData = globals::state->permutationData;
+	auto* const state = globals::state;
+	auto& permutationData = state->permutationData;
 	permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	state->SetFirstPersonView(true);
 	func(a1, a2);
+	state->SetFirstPersonView(false);
 	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 }
 
