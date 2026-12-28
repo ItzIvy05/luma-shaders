@@ -192,8 +192,7 @@ namespace SceneSettingsLocationTargets
 		for (auto* location : dataHandler->GetFormArray<RE::BGSLocation>())
 			if (location)
 				targets.push_back(MakeLocationTarget(location, {}));
-		// Unnamed cells cannot be told apart in a list, so only cells with an editor ID or a name are offered.
-		for (auto* cell : dataHandler->GetFormArray<RE::TESObjectCELL>()) {
+		for (auto* cell : dataHandler->interiorCells) {
 			if (!cell)
 				continue;
 			const char* fullName = cell->GetFullName();
