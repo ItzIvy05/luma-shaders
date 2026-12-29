@@ -212,7 +212,7 @@ void ScreenSpaceShadows::DrawShadows()
 
 			{
 				TracyD3D11Zone(globals::state->tracyCtx, "SSS - Dispatch Sweep");
-				context->Dispatch(dispatchData.WaveCount[0], dispatchData.WaveCount[1], dispatchData.WaveCount[2]);
+				context->Dispatch(dispatchData.WaveCount[0] / 2, dispatchData.WaveCount[1], dispatchData.WaveCount[2]);
 			}
 		}
 
