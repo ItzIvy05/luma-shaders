@@ -11,11 +11,14 @@ Texture2D<float4> NormalRoughness : register(t3);
 Texture2D<float4> Moment : register(t4);
 Texture2D<float4> Ambient : register(t5);
 Texture2D<float> DetailAOTexture : register(t6);
+Texture2D<float4> SrcMasks : register(t7);
 
 RWTexture2D<float4> OutPacked : register(u0);
 RWTexture2D<float4> OutAmbient : register(u1);  // rgb: visibility the composite applies to the game's ambient
 
 static const float kMinCascadeAO = 0.05;
+static const int kGrassSpacing = 4;
+static const float kGrassDepth = 0.15;
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= FullSize))
@@ -63,6 +66,27 @@ static const float kMinCascadeAO = 0.05;
 		wsum += w;
 	}
 	acc /= max(wsum, 1e-7);
+	accAmbient /= max(wsum, 1e-7);
+
+	[branch] if (abs(SrcMasks[dtid.xy].y - 2.0) < 0.5)
+	{
+		float4 sum = 0;
+		float weight = 0;
+		[loop] for (int y = -2; y <= 2; ++y)
+		{
+			[loop] for (int x = -2; x <= 2; ++x)
+			{
+				const int2 p = clamp((int2)floor(grid + 0.5) + int2(x, y) * kGrassSpacing, 0, (int2)WorkSize - 2);
+				const float2 between = (p + 1.0) * RcpTextureSize;
+				const float w = saturate(1.0 - abs(DepthNormal[p].x - viewZ) / (kGrassDepth * viewZ)) + 1e-4;
+				const float share = IrradianceAO.SampleLevel(samplerLinearClamp, between, 0).a;
+				sum += w * float4(Ambient.SampleLevel(samplerLinearClamp, between, 0).rgb / (detailAO ? max(saturate(share), kMinCascadeAO) : 1.0), share);
+				weight += w;
+			}
+		}
+		acc.a = sum.a / weight;
+		accAmbient = sum.rgb / weight;
+	}
 
 	// The cascades gathered around the geometric normal; rescale to this pixel's own normal from the direction of the arriving light.
 	const float3 momentVS = FrameBuffer::WorldToView(accMoment.xyz, false);
@@ -82,11 +106,11 @@ static const float kMinCascadeAO = 0.05;
 
 	[branch] if (traceAmbient)
 	{
-		float3 traced = saturate(accAmbient / max(wsum, 1e-7));
+		float3 traced = saturate(accAmbient);
 		if (detailAO)
 			traced *= visibility;
 		const float luminance = max(dot(traced, kLuminance), 1e-4);
-		traced *= pow(luminance, AOPower) / luminance;
+		traced *= AOPower < 1.0 ? pow(luminance, AOPower) / luminance : pow(max(visibility, 1e-4), AOPower - 1.0);
 		OutAmbient[dtid.xy] = float4(lerp(ao, traced, AmbientAmount), 1);
 	}
 }

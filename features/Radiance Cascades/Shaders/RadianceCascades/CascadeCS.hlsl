@@ -252,7 +252,7 @@ float4 TopEnvironment(float3 P, float3 N, float3 mean, float4 open)
 			break;
 
 		const float2 samplePos = probePos + dir * t;
-		const uint level = (uint)clamp(log2(t * arc) - 1.0, 0.0, (float)kMaxMip);
+		const uint level = (uint)clamp(log2(t * arc) - 3.0, 0.0, (float)kMaxMip);
 		const uint2 texel = min((uint2)samplePos >> level, (WorkSize >> level) - 1);
 		const uint2 surface = Surface.Load(int3(texel, level));
 		const float inverseZ = asfloat(surface.x);

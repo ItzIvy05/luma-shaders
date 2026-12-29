@@ -69,12 +69,12 @@ float InverseViewZ(int2 workPixel)
 	return abs(depth - 1.0) > 1e-6 ? 1.0 / SharedData::GetScreenDepth(depth) : 0.0;
 }
 
-float RelativeSlope(float centre, float before, float after)
+float RelativeSlope(float centre, float before, float after, bool thin)
 {
 	const float forward = after - centre;
 	const float backward = centre - before;
 	const float slope = (abs(forward) < abs(backward) ? forward : backward) / centre;
-	return abs(slope) < kMaxSlope ? slope : 0.0;
+	return abs(slope) < kMaxSlope && !(thin && forward * backward <= 0.0) ? slope : 0.0;
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
@@ -98,12 +98,13 @@ float RelativeSlope(float centre, float before, float after)
 	}
 
 	const float viewZ = SharedData::GetScreenDepth(depth);
+	const bool grass = abs(SrcMasks[fullPixel].y - 2.0) < 0.5;
 	const float2 slope = float2(
-		RelativeSlope(1.0 / viewZ, InverseViewZ(workPixel + int2(-1, 0)), InverseViewZ(workPixel + int2(1, 0))),
-		RelativeSlope(1.0 / viewZ, InverseViewZ(workPixel + int2(0, -1)), InverseViewZ(workPixel + int2(0, 1))));
+		RelativeSlope(1.0 / viewZ, InverseViewZ(workPixel + int2(-1, 0)), InverseViewZ(workPixel + int2(1, 0)), grass),
+		RelativeSlope(1.0 / viewZ, InverseViewZ(workPixel + int2(0, -1)), InverseViewZ(workPixel + int2(0, 1)), grass));
 	const float2 planeGradient = slope / (NDCToViewMul * RcpWorkSize);
 	const float3 geometricNormal = -normalize(float3(planeGradient, 1.0 - dot(planeGradient, NDCToViewMul * uv + NDCToViewAdd)));
-	const float3 workNormal = dot(geometricNormal, normal) > 0.5 ? geometricNormal : normal;
+	const float3 workNormal = !grass && dot(geometricNormal, normal) > 0.5 ? geometricNormal : normal;
 	OutDepthNormal[dtid.xy] = float4(viewZ, workNormal);
 	OutSurface[dtid.xy] = uint2(asuint(1.0 / viewZ), PackSlope(slope));
 

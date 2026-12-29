@@ -13,6 +13,7 @@ Texture2D<float4> Cascade0Moment : register(t7);
 Texture2D<float4> HistoryMoment : register(t8);
 Texture2D<float4> Cascade0Env : register(t9);
 Texture2D<float4> HistoryAmbient : register(t10);
+Texture2D<float4> SrcMasks : register(t11);
 
 RWTexture2D<float4> OutIrradianceAO : register(u0);
 RWTexture2D<float3> OutStats : register(u1);
@@ -31,15 +32,15 @@ static const float kFullTrust = 0.6;
 static const float kProbeRingThreshold = 0.25;
 static const float kProbeRingWeight = 0.5;
 
-// How well last frame's work pixel tap matches this pixel, 0 to 1: at its depth, or where its world position was last frame, and facing the same way.
-float HistoryMatch(int2 tap, float viewZ, float stillZ, float3 N, float tolerance)
+// How well last frame's work pixel tap matches this pixel, 0 to 1: at its depth, or where its world position was last frame, and facing the same way unless it is grass.
+float HistoryMatch(int2 tap, float viewZ, float stillZ, float3 N, bool grass, float tolerance)
 {
 	float match = 0;
 	[branch] if (all(tap >= 0) && all(tap < (int2)WorkSize))
 	{
 		const float4 prevDN = PrevDepthNormal[tap];
 		const float change = min(abs(prevDN.x - viewZ), abs(prevDN.x - stillZ));
-		match = saturate(1.0 - change / tolerance) * saturate((dot(prevDN.yzw, N) - 0.5) / 0.3);
+		match = saturate(1.0 - change / tolerance) * (grass ? 1.0 : saturate((dot(prevDN.yzw, N) - 0.5) / 0.3));
 	}
 	return match;
 }
@@ -208,13 +209,14 @@ float ProbeAffinity(int2 p, float3 P, float3 N)
 		float stillZ = mul(FrameBuffer::CameraPreviousViewProjUnjittered, float4(prevWS, 1)).w;
 		const float tolerance = max(viewZ * 0.05, 1.0);
 		const float2 slope = UnpackSlope(Surface[pixel].y);
+		const bool grass = abs(SrcMasks[WorkToFullPixel((uint2)pixel)].y - 2.0) < 0.5;
 		const int2 base = (int2)floor(prevPos);
 		const float2 f = prevPos - base;
 		[unroll] for (uint k = 0; k < 4; ++k)
 		{
 			const int2 tap = base + int2(k & 1, k >> 1);
 			float w = ((k & 1) ? f.x : 1 - f.x) * ((k >> 1) ? f.y : 1 - f.y);
-			w *= HistoryMatch(tap, viewZ, stillZ, N, tolerance + viewZ * abs(dot(slope, tap - prevPos)));
+			w *= HistoryMatch(tap, viewZ, stillZ, N, grass, tolerance + viewZ * abs(dot(slope, tap - prevPos)));
 			history += w * History[tap];
 			historyMoment += w * HistoryMoment[tap];
 			[branch] if (traceAmbient)
@@ -237,7 +239,7 @@ float ProbeAffinity(int2 p, float3 P, float3 N)
 			{
 				const int2 offset = (int2)uint2(k % 5u, k / 5u) - 2;
 				const int2 tap = centre + offset;
-				const float w = HistoryMatch(tap, viewZ, stillZ, N, tolerance + viewZ * abs(dot(slope, tap - prevPos))) * rcp(1.0 + dot(offset, offset));
+				const float w = HistoryMatch(tap, viewZ, stillZ, N, grass, tolerance + viewZ * abs(dot(slope, tap - prevPos))) * rcp(1.0 + dot(offset, offset));
 				[branch] if (w > 0)
 				{
 					wideHistory += w * History[tap];

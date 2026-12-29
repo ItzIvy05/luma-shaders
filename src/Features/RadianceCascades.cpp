@@ -1102,7 +1102,7 @@ void RadianceCascades::DrawResolve(const PassCB& cb, int newest, bool traceAmbie
 	// each group writes 6x6 pixels and shares the ring round them
 	ComputePass(resolveCS.get(),
 		{ texDepthNormal[current]->srv.get(), texCascade[newest]->srv.get(), texIrradianceAO[previous]->srv.get(), TargetSRV(RE::RENDER_TARGETS::kMOTION_VECTOR), texDepthNormal[previous]->srv.get(), srvSurfaceMips[0].get(),
-			texHistoryStats[previous]->srv.get(), texCascadeMoment[newest]->srv.get(), texMoment[previous]->srv.get(), traceAmbient ? texCascadeEnv[newest]->srv.get() : nullptr, traceAmbient ? texAmbient[previous]->srv.get() : nullptr },
+			texHistoryStats[previous]->srv.get(), texCascadeMoment[newest]->srv.get(), texMoment[previous]->srv.get(), traceAmbient ? texCascadeEnv[newest]->srv.get() : nullptr, traceAmbient ? texAmbient[previous]->srv.get() : nullptr, TargetSRV(MASKS) },
 		{ texIrradianceAO[current]->uav.get(), texHistoryStats[current]->uav.get(), texMoment[current]->uav.get(), traceAmbient ? texAmbient[current]->uav.get() : nullptr })
 		.Dispatch(Groups(cb.WorkSize[0], 6), Groups(cb.WorkSize[1], 6));
 }
@@ -1182,7 +1182,7 @@ void RadianceCascades::DrawPack(const PassCB& cb, bool traceAmbient)
 	passCB->Update(cb);
 	ComputePass(packCS.get(),
 		{ Util::GetCurrentSceneDepthSRV(), texDepthNormal[current]->srv.get(), texIrradianceAO[current]->srv.get(), TargetSRV(NORMALROUGHNESS), texMoment[current]->srv.get(), traceAmbient ? texAmbient[current]->srv.get() : nullptr,
-			detailAO ? texAO[current]->srv.get() : nullptr },
+			detailAO ? texAO[current]->srv.get() : nullptr, TargetSRV(MASKS) },
 		{ texPacked->uav.get(), traceAmbient ? texPackedAmbient->uav.get() : nullptr })
 		.Dispatch(Groups(cb.FullSize[0]), Groups(cb.FullSize[1]));
 	packedReady = true;
