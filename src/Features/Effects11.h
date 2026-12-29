@@ -266,6 +266,7 @@ public:
 	void DrawSunRays();
 
 	void OnSkyUpdateColors(RE::Sky* a_sky);
+	RE::NiColor GradeSunlight(const RE::NiColor& a_color) const;
 	/** @brief Records the sunlight the game volumetric lighting should use: ungraded, but with the dims applied after grading. Runs after Sky Sync's dim. */
 	void FinishSkyUpdateColors(RE::Sky* a_sky);
 	void OverrideWeather(RE::Sky* a_sky);
