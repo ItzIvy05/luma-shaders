@@ -17,14 +17,14 @@ namespace ViewMedium
 {
 	ViewAtmosphere::Medium SampleHeightMedium(float3 position, float2 screenUV, SamplerState samplerState)
 	{
+		ViewAtmosphere::Medium result = ViewAtmosphere::Identity();
 		if (ViewAtmosphere::Enabled()) {
 			const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered, float4(position, 1));
 			const float2 volumeUv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
-			return ViewAtmosphere::Sample(volumeUv, length(position), samplerState);
+			result = ViewAtmosphere::Sample(volumeUv, length(position), samplerState);
 		}
-		ViewAtmosphere::Medium result = ViewAtmosphere::Identity();
 #ifdef EXP_HEIGHT_FOG
-		if (SharedData::exponentialHeightFogSettings.enabled && dot(position, position) > 1e-8) {
+		else if (SharedData::exponentialHeightFogSettings.enabled && dot(position, position) > 1e-8) {
 			const float4 fog = ExponentialHeightFog::GetExponentialHeightFog(position, SharedData::GetWorldEyePosition(), 0.0.xxx);
 			result.luminance = ColorManagement::SceneToLinear(fog.rgb) * fog.a;
 			result.transmittance = 1.0 - fog.a;
@@ -33,7 +33,7 @@ namespace ViewMedium
 		return result;
 	}
 
-	ViewAtmosphere::Medium SampleViewMedium(float3 position, float2 screenUV, SamplerState samplerState, bool fullCloudRay)
+	ViewAtmosphere::Medium SampleViewMedium(float3 position, float2 screenUV, SamplerState samplerState, bool fullCloudRay, float cloudFadeShare)
 	{
 		if (fullCloudRay && ViewAtmosphere::Enabled())
 			position = normalize(position) * ViewAtmosphere::Data[0].grids[2].depth.y;
@@ -50,7 +50,9 @@ namespace ViewMedium
 		const float4 metadata = TexMediumCloudDepth.SampleLevel(samplerState, sampleUv, 0);
 		const float cloudDistance = metadata.x * 1000.0 / GAME_UNIT_TO_M;
 		const float distance = length(position);
-		const float visibility = fullCloudRay ? 1.0 : saturate((distance - cloudDistance) * GAME_UNIT_TO_M * 0.025);
+		float visibility = 1.0;
+		if (!fullCloudRay)
+			visibility = cloudFadeShare > 0.0 ? saturate(0.5 + (distance - cloudDistance) / max(cloudFadeShare * cloudDistance, 1e-3)) : saturate((distance - cloudDistance) * GAME_UNIT_TO_M * 0.025);
 		const float4 cloud = PhysSky::TexVolLum.SampleLevel(samplerState, sampleUv, 0);
 		precise float cloudT = (1.0 - visibility) + visibility * PhysSky::TexVolTr.SampleLevel(samplerState, sampleUv, 0);
 		if (cloudT >= 1.0)
@@ -63,9 +65,14 @@ namespace ViewMedium
 		return medium;
 	}
 
+	ViewAtmosphere::Medium SampleViewMedium(float3 position, float2 screenUV, SamplerState samplerState, bool fullCloudRay)
+	{
+		return SampleViewMedium(position, screenUV, samplerState, fullCloudRay, 0.0);
+	}
+
 	ViewAtmosphere::Medium SampleViewMedium(float3 position, float2 screenUV, SamplerState samplerState)
 	{
-		return SampleViewMedium(position, screenUV, samplerState, false);
+		return SampleViewMedium(position, screenUV, samplerState, false, 0.0);
 	}
 
 	float3 CompositeViewMedium(float3 color, float3 position, float2 screenUV, SamplerState samplerState, bool fullCloudRay)

@@ -59,6 +59,13 @@ struct Feature
 	virtual std::string GetName() = 0;
 	virtual std::string GetShortName() = 0;
 	virtual std::string GetDisplayName() { return GetName(); }
+
+	struct LegacyNames
+	{
+		std::string name;
+		std::string shortName;
+	};
+	virtual LegacyNames GetLegacyNames() const { return {}; }
 	virtual std::string GetFeatureModLink() { return ""; }
 	virtual std::string_view GetShaderDefineName() { return ""; }
 
@@ -395,6 +402,8 @@ public:
 
 	/** @brief Unlike FindFeatureByShortName, also finds features that are not loaded. */
 	static Feature* FindAnyFeatureByShortName(const std::string& shortName);
+
+	static std::string CurrentShortName(const std::string& shortName);
 
 	/**
 	 * @brief Gets sorted short names of all loaded features that appear in the menu.

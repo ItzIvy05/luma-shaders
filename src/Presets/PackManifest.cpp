@@ -2,6 +2,8 @@
 
 #include "Presets/CommunityShadersCompat.h"
 
+#include "Feature.h"
+
 using json = nlohmann::json;
 
 namespace
@@ -49,6 +51,8 @@ PackManifest PackManifest::Read(const json& manifest, std::string_view fallbackN
 		.logo = ReadString(manifest, kLogoKey),
 		.cover = ReadString(manifest, kCoverKey),
 		.screenshots = ReadStrings(manifest, kScreenshotsKey) };
+	for (auto& shortName : result.requiredFeatures)
+		shortName = Feature::CurrentShortName(shortName);
 	if (result.name.empty())
 		result.name = fallbackName;
 	return result;

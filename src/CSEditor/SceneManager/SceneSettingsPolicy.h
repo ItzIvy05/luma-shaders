@@ -115,6 +115,7 @@ namespace SceneSettingsPolicy
 		{ "PostProcessing" },
 		{ "ProceduralNightSky" },
 		{ "ProceduralSun" },
+		{ "RealRain" },
 		{ "RadianceCascades" },
 		{ "ScreenSpaceShadows" },
 		{ "Skylighting" },

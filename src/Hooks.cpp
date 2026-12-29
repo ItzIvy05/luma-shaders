@@ -28,7 +28,7 @@
 #include "Features/LightLimitFix.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralNightSky.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl/FrameRecorder.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/RenderDoc.h"
@@ -417,6 +417,7 @@ namespace WeatherExtensions
 			func(sky, a_delta);
 			// Moonlight colours feed Effects11's grading; the dim must follow it, as its colour filter lifts zero
 			globals::features::skySync.ApplyMoonlightColors(sky);
+			globals::features::skySync.AddFlashAmbient(sky);
 			if (globals::features::effects11.loaded)
 				globals::features::effects11.OnSkyUpdateColors(sky);
 			const RE::NiColor undimmedSunlight = sky->skyColor[RE::TESWeather::ColorTypes::kSunlight];
@@ -508,6 +509,7 @@ namespace PostProcessingExtensions
 			// Both are put back after the draw.
 			RE::BSParticleShaderCubeEmitter* cube = nullptr;
 			RE::NiPoint3 savedComposite{}, savedFrameVelocity{};
+			float2 addedDrift{};
 			const float gustSetting = globals::features::wind.GetPrecipitationGust();
 			const bool shifts = globals::features::wind.ShiftsActive();
 			const bool active = gustSetting > 0.0f || shifts;
@@ -584,6 +586,8 @@ namespace PostProcessingExtensions
 						cube->compositeOffsetVector.y += wrapped(extra[type][1], savedComposite.y);
 						cube->frameVelocityVector.x += static_cast<float>(step[type][0]);
 						cube->frameVelocityVector.y += static_cast<float>(step[type][1]);
+						if (type == 1)
+							addedDrift = { static_cast<float>(step[type][0]), static_cast<float>(step[type][1]) };
 					}
 				}
 			}
@@ -592,8 +596,22 @@ namespace PostProcessingExtensions
 				cube->compositeOffsetVector = savedComposite;
 				cube->frameVelocityVector = savedFrameVelocity;
 			}
-			if (globals::features::rainRefraction.loaded)
-				globals::features::rainRefraction.ModifyParticle();
+			if (globals::features::realRain.loaded)
+				globals::features::realRain.ModifyParticle(Pass, addedDrift);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct BSParticleShader_RestoreGeometry
+	{
+		static void thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
+		{
+			if (globals::features::realRain.loaded) {
+				globals::features::realRain.DrawDropCopies();
+				globals::features::realRain.DrawRainLayers();
+				globals::features::realRain.RestoreParticleResources();
+			}
+			func(This, Pass, RenderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1506,6 +1524,7 @@ namespace Hooks
 		stl::write_thunk_call<GrassExtensions::BSGrassShaderProperty_ctor>(REL::RelocationID(15214, 15383).address() + Util::VersionedRelocation::Select(0x45B, 0x4F5, 0x4FD));
 		stl::write_vfunc<0x6, GrassExtensions::BSGrassShader_SetupGeometry>(RE::VTABLE_BSGrassShader[0]);
 		stl::write_vfunc<0x6, PostProcessingExtensions::BSParticleShader_SetupGeometry>(RE::VTABLE_BSParticleShader[0]);
+		stl::write_vfunc<0x7, PostProcessingExtensions::BSParticleShader_RestoreGeometry>(RE::VTABLE_BSParticleShader[0]);
 
 		logger::info("Installing post-processing hooks");
 		stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674).address() + REL::Relocate(0x1EA, 0x178));

@@ -25,7 +25,7 @@
     "PostProcessing",
     "ProceduralAurora",
     "ProceduralSun",
-    "RainRefraction",
+    "RealRain",
     "SceneManager",
     "ScreenSpaceGI",
     "ScreenSpaceShadows",
@@ -1034,10 +1034,25 @@
       "haloIntensity",
       "sunDiskAngularRadius"
     ],
-    "RainRefraction": [
+    "RealRain": [
+      "CurtainAmount",
+      "CurtainStrength",
+      "Curtains",
+      "DropDensity",
       "Enable",
+      "Gusts",
+      "Layers",
       "MotionStretch",
-      "MotionTransparency"
+      "MotionTransparency",
+      "RainContrast",
+      "RainRate",
+      "RainVisibility",
+      "RainVisibilityFactor",
+      "ShellDensity",
+      "ShellQuality",
+      "ShellVisibility",
+      "WindGusts",
+      "WindSensitivity"
     ],
     "ScreenSpaceGI": [
       "AOPower",

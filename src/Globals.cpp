@@ -32,7 +32,7 @@
 #include "Features/ProceduralNightSky.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
 #include "Features/ScreenSpaceShadows.h"
@@ -93,7 +93,7 @@ namespace globals
 		PhysicalSky physicalSky{};
 		ProceduralSun proceduralSun{};
 		RadianceCascades radianceCascades{};
-		RainRefraction rainRefraction{};
+		RealRain realRain{};
 		ScreenSpaceShadows screenSpaceShadows{};
 		Skylighting skylighting{};
 		SnowCover snowCover{};

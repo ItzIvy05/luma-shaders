@@ -32,7 +32,7 @@
 #include "Features/ProceduralNightSky.h"
 #include "Features/ProceduralSun.h"
 #include "Features/RadianceCascades.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/ScreenshotFeature.h"
 #include "Features/Skin.h"
@@ -289,7 +289,7 @@ const std::vector<Feature*>& Feature::GetFeatureList()
 		&globals::features::screenshotFeature,
 		&globals::features::linearLighting,
 		&globals::features::effects11,
-		&globals::features::rainRefraction,
+		&globals::features::realRain,
 		&globals::features::unifiedWater,
 		&globals::features::extendedHorizon,
 		&globals::features::treeWind,
@@ -433,6 +433,20 @@ std::string Feature::GetFeatureRequiredVersion(const std::string& shortName)
 	}
 
 	return "unknown";
+}
+
+std::string Feature::CurrentShortName(const std::string& shortName)
+{
+	static const auto currentByLegacy = [] {
+		std::unordered_map<std::string, std::string> index;
+		for (auto* feature : GetFeatureList())
+			if (auto legacy = feature->GetLegacyNames(); !legacy.shortName.empty())
+				index.emplace(std::move(legacy.shortName), feature->GetShortName());
+		return index;
+	}();
+
+	const auto it = currentByLegacy.find(shortName);
+	return it != currentByLegacy.end() ? it->second : shortName;
 }
 
 bool Feature::IsFeatureKnown(const std::string& shortName, REL::Version* outVersion)

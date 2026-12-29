@@ -597,15 +597,38 @@ namespace SharedData
 		float4 dirLightDiskSinCos;   // xy = sin/cos(diskAngularRadius.w)
 	};
 
-	struct RainRefractionSettings
+	struct RealRainSettings
 	{
 		uint Enable;
 		float MotionStretch;
 		float MotionTransparency;
-		float pad0;
+		float FallPhase;
 		float4 TextureBounds;
 		float2 TextureRadiusScale;
-		float2 pad1;
+		float RainVisibility;
+		float ShellVisibility;
+		float4 DropVelocity;
+		float RainRate;
+		float ShellDensity;
+		float Storminess;
+		float CurtainChance;
+		float4 Gust;
+		float4 Wind;
+		float4 GustPush;
+		float4 WindSwing;
+		float4 CameraVelocity;
+		float4 MotionHistory;
+		float4 SkyUpper;
+		float4 SkyHorizon;
+		float4 CloudColor;
+		uint LightCount;
+		float CurtainStrength;
+		float ShellOverlap;
+		float RainContrast;
+		float4 ShellClasses[3];
+		float4 ShellRain;
+		float4 LightPosition[8];
+		float4 LightColor[8];
 	};
 
 	struct ProceduralSunSettings
@@ -772,7 +795,7 @@ namespace SharedData
 		SkinData skinData;
 		ExtendedHorizonSettings extendedHorizonSettings;
 		PhysSkyData physSkyData;
-		RainRefractionSettings rainRefractionSettings;
+		RealRainSettings realRainSettings;
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralSunSettings proceduralSunSettings;
 		ProceduralNightSkySettings proceduralNightSkySettings;
