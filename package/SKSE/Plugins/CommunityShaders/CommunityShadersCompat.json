@@ -16,6 +16,11 @@
             "GlobalVolumetricIntensity": 1.0,
             "InteriorVolumetricIntensity": 1.0,
             "WindowGlowMultiplier": 1.0
+        },
+        "PostProcessing": {
+            "Soft Glow": {
+                "enabled": false
+            }
         }
     },
     "csDefaults": {},

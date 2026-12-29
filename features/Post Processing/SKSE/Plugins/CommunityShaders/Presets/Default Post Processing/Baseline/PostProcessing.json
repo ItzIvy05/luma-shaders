@@ -375,6 +375,16 @@
             "ZoomPosition": 0.0
         }
     },
+    "Soft Glow": {
+        "enabled": false,
+        "settings": {
+            "BrightsOnly": 0.35,
+            "ShadowLift": 0.05,
+            "Spread": 0.55,
+            "Strength": 0.2,
+            "Tint": 0.1
+        }
+    },
     "Vignette": {
         "enabled": true,
         "settings": {
