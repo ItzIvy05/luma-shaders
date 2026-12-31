@@ -79,6 +79,7 @@ public:
 		LocalShadow = (1 << 4),  /**< Has a cached local shadow slice (localShadowIndex). */
 		Lightning = (1 << 5),    /**< Current-frame source; excluded from fog's light history. */
 		NoWater = (1 << 6),      /**< BSLight::affectWater is off, so water skips it. */
+		ContactShadow = (1 << 7),
 
 		Initialised = (1 << 8),
 		Disabled = (1 << 9),
@@ -307,6 +308,20 @@ public:
 	eastl::unique_ptr<Buffer> lightGrid = nullptr;
 
 	std::uint32_t lightCount = 0;
+	static constexpr float CONTACT_MAX_LIGHT_RADIUS = 768.0f;
+	struct ContactLight
+	{
+		float3 position;
+		float radius;
+		float intensity;
+	};
+	struct AverageFade
+	{
+		float fade;
+		bool seen;
+	};
+	eastl::hash_map<const RE::NiLight*, AverageFade> contactLightFades;
+	std::vector<ContactLight> contactLights;
 	std::uint32_t particleLightCount = 0;
 	float lightsNear = 1;
 	float lightsFar = 16384;
@@ -450,6 +465,8 @@ public:
 	void EnableLocalShadowLight(Func& a_func, RE::ShadowSceneNode* a_node, RE::BSShadowLight* a_light);
 	/** @brief Movement amplitude of a light the game flickers or pulses, else 0. */
 	static float GetFlickerAmplitude(RE::NiLight* a_niLight);
+	float GetFlickerRestScale(const RE::NiLight* a_niLight, float a_fade);
+	static std::optional<RE::NiPoint3> GetFlickerRestPosition(const RE::NiLight* a_niLight, float a_amplitude);
 	/** @brief Copies this frame's engine shadow map slices into the cache and uploads the projection data. */
 	void CopyLocalShadowMaps();
 	/** @brief Binds the local shadow cache and projection buffer for pixel shaders. */
@@ -642,6 +659,7 @@ public:
 	};
 
 private:
+	static constexpr float InverseSquareFadeScale = 4.0f;
 	static constexpr float DefaultCutoff = 0.05f;
 	static constexpr float DefaultShadowCasterCutoff = 0.022f;
 
@@ -652,6 +670,8 @@ private:
 	static constexpr float FadeZoneBase = 4.5f * Scale * MetresToUnits;
 
 	static void SetExtLightData(RE::NiLight* niLight, const RE::TESObjectLIGH* ligh);
+
+	static void PatchMinimumFade();
 
 	static inline float SmoothStep(float edge0, float edge1, float x);
 

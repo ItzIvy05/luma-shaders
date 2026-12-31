@@ -1,5 +1,6 @@
 #include "ScreenSpaceShadows.h"
 
+#include "Features/LightLimitFix.h"
 #include "Features/TerrainBlending.h"
 #include "I18n/I18n.h"
 #include "State.h"
@@ -22,6 +23,11 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	BilinearThreshold,
 	ShadowContrast)
 
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+	ScreenSpaceShadows::LocalContactSettings,
+	LocalContactEnable,
+	LocalContactStrength)
+
 void ScreenSpaceShadows::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enable"), "Enable"), (bool*)&bendSettings.Enable);
@@ -43,6 +49,15 @@ void ScreenSpaceShadows::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("shadow_contrast"), "Shadow Contrast"), &bendSettings.ShadowContrast, 0.0f, 4.0f);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("%s", T(TKEY("shadow_contrast_tooltip"), "Contrast boost for the shadow transition. Higher values produce harder shadow edges."));
+
+	ImGui::SeparatorText(T(TKEY("local_contact_header"), "Local Light Contact Shadows"));
+	ImGui::Checkbox(T(TKEY("local_contact_enable"), "Enable Local Light Contact Shadows"), &localContact.LocalContactEnable);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("local_contact_enable_tooltip"), "Traces the depth buffer toward nearby lights to darken them with small contact detail. Needs Light Limit Fix. Costs GPU time."));
+	{
+		Util::DisableGuard disable(!localContact.LocalContactEnable);
+		ImGui::SliderFloat(T(TKEY("local_contact_strength"), "Strength"), &localContact.LocalContactStrength, 0.0f, 1.0f);
+	}
 }
 
 void ScreenSpaceShadows::InvalidateRaymarchShaders()
@@ -54,6 +69,167 @@ void ScreenSpaceShadows::InvalidateRaymarchShaders()
 void ScreenSpaceShadows::ClearShaderCache()
 {
 	raymarchInvalidateRequested = true;
+	localContactInvalidateRequested = true;
+}
+
+bool ScreenSpaceShadows::LocalContactShaderReady()
+{
+	if (localContactInvalidateRequested.exchange(false)) {
+		pendingLocalContactShader.Cancel();
+		localContactShader = nullptr;
+		localContactBlurShader = nullptr;
+		localContactFailureGeneration = UINT64_MAX;
+	}
+	pendingLocalContactShader.Publish();
+	if (pendingLocalContactShader.Pending())
+		return false;
+	if (localContactShader && localContactBlurShader)
+		return true;
+
+	const auto failureGeneration = Util::GetShaderCompileFailureGeneration();
+	if (failureGeneration != localContactFailureGeneration) {
+		localContactFailureGeneration = failureGeneration;
+		Util::AsyncShaderSet::Defines defines;
+		if (globals::features::terrainBlending.loaded)
+			defines.push_back({ "TERRAIN_BLENDING", "" });
+		auto blurDefines = defines;
+		blurDefines.push_back({ "BLUR", "" });
+		pendingLocalContactShader.Add(localContactShader, L"Data\\Shaders\\ScreenSpaceShadows\\LocalContactCS.hlsl", std::move(defines));
+		pendingLocalContactShader.Add(localContactBlurShader, L"Data\\Shaders\\ScreenSpaceShadows\\LocalContactCS.hlsl", std::move(blurDefines));
+	}
+	return false;
+}
+
+void ScreenSpaceShadows::GatherContactLights(LocalContactCB& a_data)
+{
+	static constexpr float kRange = 0.5f;
+
+	const auto& llf = globals::features::lightLimitFix;
+	const auto* camera = RE::Main::WorldRootCamera();
+	RE::NiFrustumPlanes frustum{};
+	if (camera)
+		Util::ComputeFrustumPlanes(frustum, camera->GetRuntimeData2().viewFrustum, camera->world);
+
+	struct Candidate
+	{
+		const LightLimitFix::ContactLight* light;
+		float distance;
+	};
+	static std::vector<Candidate> candidates;
+	candidates.clear();
+	for (const auto& light : llf.contactLights)
+		candidates.push_back({ &light, light.position.Length() });
+
+	float cutoff = FLT_MAX;
+	if (candidates.size() > MAX_CONTACT_LIGHTS) {
+		std::ranges::nth_element(candidates, candidates.begin() + MAX_CONTACT_LIGHTS, {}, &Candidate::distance);
+		cutoff = candidates[MAX_CONTACT_LIGHTS].distance;
+		candidates.resize(MAX_CONTACT_LIGHTS);
+	}
+	std::ranges::sort(candidates, {}, [](const Candidate& candidate) {
+		const auto& position = candidate.light->position;
+		return std::tuple(position.x, position.y, position.z);
+	});
+	for (const auto& [light, distance] : candidates) {
+		const float range = kRange * light->radius;
+		const RE::NiPoint3 position = llf.eyePositionCached + RE::NiPoint3(light->position.x, light->position.y, light->position.z);
+		if (distance - range >= CONTACT_MAX_DISTANCE || (camera && !Util::IsSphereInFrustum(frustum, position, range)))
+			continue;
+		auto& entry = a_data.Lights[a_data.LightCount++];
+		entry.Position = light->position;
+		entry.InvRange = 1.0f / range;
+		entry.Intensity = light->intensity;
+		entry.Strength = std::clamp(4.0f * (1.0f - distance / cutoff), 0.0f, 1.0f);
+		entry.Reach = std::clamp(light->radius * (24.0f / 256.0f), 24.0f, 48.0f);
+	}
+}
+
+bool ScreenSpaceShadows::DrawLocalContactShadows()
+{
+	ZoneScopedS(8);
+	TracyD3D11Zone(globals::state->tracyCtx, "SSS - Local Contact");
+
+	if (!LocalContactShaderReady() || !globals::features::lightLimitFix.loaded)
+		return false;
+
+	LocalContactCB data{};
+	GatherContactLights(data);
+	auto context = globals::d3d::context;
+	if (!data.LightCount) {
+		static constexpr float kUnoccluded[4]{};
+		context->ClearUnorderedAccessViewFloat(localContactTexture->uav.get(), kUnoccluded);
+		return true;
+	}
+
+	const float2 screenSize{ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight };
+	const float2 renderSize = Util::ConvertToDynamic(screenSize);
+	const uint32_t sizeX = std::min(((uint32_t)renderSize.x + 1u) / 2u, localContactTexture->desc.Width);
+	const uint32_t sizeY = std::min(((uint32_t)renderSize.y + 1u) / 2u, localContactTexture->desc.Height);
+	data.FullSize[0] = screenSize.x;
+	data.FullSize[1] = screenSize.y;
+	data.OutputSize[0] = (float)sizeX;
+	data.OutputSize[1] = (float)sizeY;
+	data.Strength = localContact.LocalContactStrength;
+	localContactCB->Update(data);
+
+	globals::profiler->BeginPass("ScreenSpaceShadows::LocalContact");
+	if (globals::state->frameAnnotations)
+		globals::state->BeginPerfEvent("SSS - Local Contact");
+
+	ID3D11Buffer* frameBuffer = *globals::game::perFrame.get();
+	context->CSSetConstantBuffers(12, 1, &frameBuffer);
+	ID3D11Buffer* sharedBuffers[2]{ globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
+	context->CSSetConstantBuffers(5, 2, sharedBuffers);
+	auto* buffer = localContactCB->CB();
+	context->CSSetConstantBuffers(1, 1, &buffer);
+	auto* depthSRV = Util::GetCurrentSceneDepthSRV(false);
+	context->CSSetShaderResources(0, 1, &depthSRV);
+	auto* uav = localContactTraceTexture->uav.get();
+	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+	context->CSSetShader(localContactShader.get(), nullptr, 0);
+	context->Dispatch(((sizeX + 1) / 2 + 7) / 8, ((sizeY + 1) / 2 + 7) / 8, 1);
+
+	uav = localContactTexture->uav.get();
+	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+	auto* traceSRV = localContactTraceTexture->srv.get();
+	context->CSSetShaderResources(1, 1, &traceSRV);
+	context->CSSetShader(localContactBlurShader.get(), nullptr, 0);
+	context->Dispatch((sizeX + 7) / 8, (sizeY + 7) / 8, 1);
+
+	ID3D11ShaderResourceView* nullViews[2]{};
+	context->CSSetShaderResources(0, 2, nullViews);
+	ID3D11UnorderedAccessView* nullUAV = nullptr;
+	context->CSSetUnorderedAccessViews(0, 1, &nullUAV, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+	ID3D11Buffer* nullBuffer = nullptr;
+	context->CSSetConstantBuffers(1, 1, &nullBuffer);
+
+	if (globals::state->frameAnnotations)
+		globals::state->EndPerfEvent();
+	globals::profiler->EndPass();
+
+	return true;
+}
+
+void ScreenSpaceShadows::CreateLocalContactTexture()
+{
+	D3D11_TEXTURE2D_DESC texDesc = screenSpaceShadowsTexture->desc;
+	texDesc.Width = (texDesc.Width + 1u) / 2u;
+	texDesc.Height = (texDesc.Height + 1u) / 2u;
+	texDesc.Format = DXGI_FORMAT_R16G16_FLOAT;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{ .Format = texDesc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D };
+	srvDesc.Texture2D.MipLevels = 1;
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{ .Format = texDesc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D };
+	const auto create = [&](const char* a_name) {
+		auto texture = std::make_unique<Texture2D>(texDesc, a_name);
+		texture->CreateSRV(srvDesc);
+		texture->CreateUAV(uavDesc);
+		return texture;
+	};
+	localContactTexture = create("SSS::LocalContact");
+	texDesc.Width = (texDesc.Width + 1u) / 2u;
+	texDesc.Height = (texDesc.Height + 1u) / 2u;
+	localContactTraceTexture = create("SSS::LocalContactTrace");
 }
 
 uint ScreenSpaceShadows::GetScaledSampleCount()
@@ -264,21 +440,29 @@ void ScreenSpaceShadows::PostPrepass()
 
 	auto view = screenSpaceShadowsTexture->srv.get();
 	context->PSSetShaderResources(45, 1, &view);
+
+	const bool localContactDrawn = localContact.LocalContactEnable && DrawLocalContactShadows();
+	ID3D11ShaderResourceView* localView = localContactDrawn ? localContactTexture->srv.get() : nullptr;
+	context->PSSetShaderResources(47, 1, &localView);
 }
 
 void ScreenSpaceShadows::LoadSettings(json& o_json)
 {
 	bendSettings = o_json;
+	localContact = o_json;
+	localContact.LocalContactStrength = std::clamp(localContact.LocalContactStrength, 0.0f, 1.0f);
 }
 
 void ScreenSpaceShadows::SaveSettings(json& o_json)
 {
 	o_json = bendSettings;
+	o_json.update(json(localContact));
 }
 
 void ScreenSpaceShadows::RestoreDefaultSettings()
 {
 	bendSettings = {};
+	localContact = {};
 }
 
 bool ScreenSpaceShadows::HasShaderDefine(RE::BSShader::Type)
@@ -288,7 +472,15 @@ bool ScreenSpaceShadows::HasShaderDefine(RE::BSShader::Type)
 
 void ScreenSpaceShadows::SetupResources()
 {
+	delete screenSpaceShadowsTexture;
+	screenSpaceShadowsTexture = nullptr;
+	for (auto** buffer : { &raymarchCB, &localContactCB }) {
+		delete *buffer;
+		*buffer = nullptr;
+	}
+
 	raymarchCB = new ConstantBuffer(ConstantBufferDesc<RaymarchCB>(), "SSS::RaymarchCB");
+	localContactCB = new ConstantBuffer(ConstantBufferDesc<LocalContactCB>(), "SSS::LocalContactCB");
 
 	{
 		auto device = globals::d3d::device;
@@ -335,6 +527,7 @@ void ScreenSpaceShadows::SetupResources()
 		screenSpaceShadowsTexture->CreateSRV(srvDesc);
 		screenSpaceShadowsTexture->CreateUAV(uavDesc);
 		shadowTextureIsWhite = false;
+		CreateLocalContactTexture();
 	}
 }
 #undef I18N_KEY_PREFIX

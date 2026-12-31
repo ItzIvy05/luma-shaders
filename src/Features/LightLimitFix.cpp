@@ -5,6 +5,7 @@
 #include "LightLimitFix/LightAttach.h"
 #include "LinearLighting.h"
 #include "PhysicalSky.h"
+#include "ScreenSpaceShadows.h"
 #include "Utils/ColorSpace.h"
 
 #include "I18n/I18n.h"
@@ -505,6 +506,7 @@ void LightLimitFix::PostPostLoad()
 
 	stl::detour_thunk<CreatePointLight>(REL::RelocationID(17208, 17610));
 	stl::detour_thunk<BSLight_GetLuminance>(REL::RelocationID(101303, 108292));
+	PatchMinimumFade();
 }
 
 RE::NiPointLight* LightLimitFix::CreatePointLight::thunk(RE::TESObjectLIGH* ligh, RE::TESObjectREFR* refr, RE::NiAVObject* root, bool forceDynamic, bool useLightRadius, bool affectRequesterOnly)
@@ -556,7 +558,7 @@ LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::N
 		light.lightFlags.set(LightFlags::Disabled);
 
 	if (bsLight->pointLight && isInvSq) {
-		light.fade *= 4;
+		light.fade *= InverseSquareFadeScale;
 		light.radius = CalculateRadius(light.fade, bsLight->IsShadowLight(), runtimeData->cutoffOverride, runtimeData->size);
 		runtimeData->radius = light.radius;
 		light.fadeZone = 1.f / (light.radius * std::clamp(FadeZoneBase / light.radius, 0.f, 1.f));
@@ -604,10 +606,49 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 
 	const float dist = niLight->world.translate.GetDistance(*targetPosition);
 	const float attenuation = GetAttenuation(dist, runtimeData->radius, runtimeData->size);
-	const float luminance = (runtimeData->diffuse.red + runtimeData->diffuse.green + runtimeData->diffuse.blue) * runtimeData->fade * 4 * attenuation * (1.0f / 3.0f);
+	const float luminance = (runtimeData->diffuse.red + runtimeData->diffuse.green + runtimeData->diffuse.blue) * runtimeData->fade * InverseSquareFadeScale * attenuation * (1.0f / 3.0f);
 	bsLight->luminance = luminance;
 
 	return luminance;
+}
+
+void LightLimitFix::PatchMinimumFade()
+{
+	constexpr auto fadeCheck = REL::make_pattern<"F3 0F 10 05 ?? ?? ?? ?? 0F 2F 80 34 01 00 00 0F 87">();
+	constexpr std::uintptr_t fadeCheckOffset = 0x44;
+	constexpr std::uintptr_t loadSize = 8;
+	constexpr std::uint32_t runtimeDataOffset = 0x134 - offsetof(LLFCommon::RuntimeLightDataExt, fade);
+
+	const auto address = REL::RelocationID(99708, 106342).address() + fadeCheckOffset;
+	if (!REL::verify_code(address, fadeCheck)) {
+		logger::warn("[LLF] Dim inverse square lights not fixed: unexpected code at the engine's minimum fade check (another mod or an unverified runtime)");
+		return;
+	}
+
+	std::int32_t displacement{};
+	std::memcpy(&displacement, reinterpret_cast<const void*>(address + loadSize - sizeof(displacement)), sizeof(displacement));
+	const float minimumFade = *reinterpret_cast<const float*>(address + loadSize + displacement);
+
+	struct LoadMinimumFade : Xbyak::CodeGenerator
+	{
+		LoadMinimumFade(float a_minimumFade, std::uintptr_t a_return)
+		{
+			Xbyak::Label load, returnAddress;
+			mov(ecx, std::bit_cast<std::uint32_t>(a_minimumFade));
+			test(dword[rax + runtimeDataOffset + offsetof(LLFCommon::RuntimeLightDataExt, flags)], static_cast<std::uint32_t>(LightFlags::InverseSquare));
+			jz(load);
+			cmp(byte[rbx + offsetof(RE::BSLight, pointLight)], 0);
+			jz(load);
+			mov(ecx, std::bit_cast<std::uint32_t>(a_minimumFade / InverseSquareFadeScale));
+			L(load);
+			movd(xmm0, ecx);
+			jmp(ptr[rip + returnAddress]);
+			L(returnAddress);
+			dq(a_return);
+		}
+	};
+	static LoadMinimumFade code(minimumFade, address + loadSize);
+	SKSE::GetTrampoline().write_branch<5>(address, code.getCode());
 }
 
 void LightLimitFix::DataLoaded()
@@ -655,6 +696,7 @@ void LightLimitFix::UpdateLights()
 	static eastl::vector<LightData> lightsData;
 	lightsData.clear();
 	lightsData.reserve(MAX_LIGHTS);
+	contactLights.clear();
 
 	// Process point lights
 
@@ -671,13 +713,24 @@ void LightLimitFix::UpdateLights()
 		light.roomFlags.SetBit(roomIndex, 1);
 	};
 
+	const auto& screenSpaceShadows = globals::features::screenSpaceShadows;
+	const bool contactShadows = screenSpaceShadows.loaded && screenSpaceShadows.localContact.LocalContactEnable;
+	auto* player = RE::PlayerCharacter::GetSingleton();
+	const RE::NiAVObject* playerRoots[2] = { player ? player->Get3D(false) : nullptr, player ? player->Get3D(true) : nullptr };
+	auto isPlayerAttached = [&](const RE::NiAVObject* a_object) {
+		for (auto* parent = a_object->parent; parent; parent = parent->parent)
+			if (parent == playerRoots[0] || parent == playerRoots[1])
+				return true;
+		return false;
+	};
+
 	auto addLight = [&](const RE::NiPointer<RE::BSLight>& e) {
 		if (auto bsLight = e.get()) {
 			if (auto niLight = bsLight->light.get()) {
 				if (IsValidLight(bsLight)) {
 					auto light = ProcessLight(bsLight, niLight);
 
-					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow, LightFlags::NoWater);
+					light.lightFlags.reset(LightFlags::Shadow, LightFlags::ShadowCaster, LightFlags::LocalShadow, LightFlags::NoWater, LightFlags::ContactShadow);
 					if (!bsLight->affectWater)
 						light.lightFlags.set(LightFlags::NoWater);
 					// A shadow light's lodDimmer is zeroed past the shadow distance, which would drop demoted lights; use the light LOD fade instead.
@@ -727,6 +780,18 @@ void LightLimitFix::UpdateLights()
 					SetLightPosition(light, niLight->world.translate);
 
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
+						if (contactShadows && light.lightFlags.none(LightFlags::Disabled) && !isPlayerAttached(niLight)) {
+							const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
+							const float restScale = GetFlickerRestScale(niLight, runtimeData->fade);
+							float radius = light.radius;
+							if (bsLight->pointLight && light.lightFlags.any(LightFlags::InverseSquare))
+								radius = CalculateRadius(InverseSquareFadeScale * runtimeData->fade * restScale, bsLight->IsShadowLight(), runtimeData->cutoffOverride, runtimeData->size);
+							if (radius < CONTACT_MAX_LIGHT_RADIUS && lightsData.size() < MAX_LIGHTS) {
+								light.lightFlags.set(LightFlags::ContactShadow);
+								const RE::NiPoint3 position = GetFlickerRestPosition(niLight, GetFlickerAmplitude(niLight)).value_or(niLight->world.translate) - eyePositionCached;
+								contactLights.push_back({ { position.x, position.y, position.z }, radius, light.color.Dot({ 0.2126f, 0.7152f, 0.0722f }) * light.fade * restScale });
+							}
+						}
 						lightsData.push_back(light);
 					}
 				}
@@ -740,6 +805,8 @@ void LightLimitFix::UpdateLights()
 	for (auto& e : shadowSceneNode->GetRuntimeData().activeShadowLights) {
 		addLight(e);
 	}
+
+	eastl::erase_if(contactLightFades, [](auto& entry) { return !std::exchange(entry.second.seen, false); });
 
 	AddParticleLightsToBuffer(lightsData);
 	const auto& flash = globals::features::physicalSky.cbData;
@@ -1359,16 +1426,9 @@ void LightLimitFix::ScheduleLocalShadowCasters()
 		const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(niLight);
 		const RE::FormID flickerLighFormId = runtimeData->flags.any(LightFlags::Initialised) ? runtimeData->lighFormId : 0;
 		const float flickerAmplitude = newLight || flickerLighFormId != caster->flickerLighFormId ? GetFlickerAmplitude(niLight) : caster->flickerAmplitude;
-		RE::NiPoint3 origin = niLight->world.translate;
-		bool pinned = false;
-		if (localShadowPinInstalled && flickerAmplitude > 0.0f && niLight->parent) {
-			const auto& parentWorld = niLight->parent->world;
-			const float reach = flickerAmplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + LOCAL_SHADOW_FLICKER_TOLERANCE;
-			if (parentWorld.translate.GetSquaredDistance(origin) <= reach * reach) {
-				origin = parentWorld.translate;
-				pinned = true;
-			}
-		}
+		const auto restPosition = localShadowPinInstalled ? GetFlickerRestPosition(niLight, flickerAmplitude) : std::nullopt;
+		const RE::NiPoint3 origin = restPosition.value_or(niLight->world.translate);
+		const bool pinned = restPosition.has_value();
 
 		const float teleportDistance = std::max(LOCAL_SHADOW_TELEPORT_DISTANCE, niLight->GetLightRuntimeData().radius.x * LOCAL_SHADOW_TELEPORT_RADIUS_FRACTION);
 		const bool teleported = caster->lastRenderedFrame != 0 &&
@@ -1615,6 +1675,30 @@ float LightLimitFix::GetFlickerAmplitude(RE::NiLight* a_niLight)
 	if (!ligh || ligh->data.flags.none(RE::TES_LIGHT_FLAGS::kFlicker, RE::TES_LIGHT_FLAGS::kPulse, RE::TES_LIGHT_FLAGS::kPulseSlow))
 		return 0.0f;
 	return std::abs(ligh->data.flickerMovementAmplitude);
+}
+
+float LightLimitFix::GetFlickerRestScale(const RE::NiLight* a_niLight, float a_fade)
+{
+	static constexpr float kSeconds = 2.0f;
+	auto [it, isNew] = contactLightFades.try_emplace(a_niLight, AverageFade{ a_fade, true });
+	auto& average = it->second;
+	average.seen = true;
+	if (isNew || !(a_fade > 0.5f * average.fade && a_fade < 2.0f * average.fade))
+		average.fade = a_fade;
+	else
+		average.fade += (a_fade - average.fade) * std::clamp(*globals::game::deltaTime / kSeconds, 0.0f, 1.0f);
+	return a_fade > 0.0f ? average.fade / a_fade : 1.0f;
+}
+
+std::optional<RE::NiPoint3> LightLimitFix::GetFlickerRestPosition(const RE::NiLight* a_niLight, float a_amplitude)
+{
+	if (!(a_amplitude > 0.0f) || !a_niLight->parent)
+		return std::nullopt;
+	const auto& parentWorld = a_niLight->parent->world;
+	const float reach = a_amplitude * LOCAL_SHADOW_FLICKER_REACH * parentWorld.scale + LOCAL_SHADOW_FLICKER_TOLERANCE;
+	if (!(parentWorld.translate.GetSquaredDistance(a_niLight->world.translate) <= reach * reach))
+		return std::nullopt;
+	return parentWorld.translate;
 }
 
 void LightLimitFix::ReleaseLocalShadowResources()
