@@ -630,7 +630,7 @@ bool Streamline::EvaluateDLSS(sl::ViewportHandle vp, sl::Resource& colorIn, sl::
 	if (state->frameAnnotations)
 		state->EndPerfEvent();
 
-	if (evalResult != sl::Result::eOk) {
+	if (evalResult != sl::Result::eOk && evalResult != sl::Result::eWarnOutOfVRAM) {
 		static Util::OnceFlag evalErrorLogged;
 		if (evalErrorLogged.First())
 			logger::error("[Streamline] slEvaluateFeature failed result={}", (int)evalResult);
