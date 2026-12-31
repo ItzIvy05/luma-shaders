@@ -401,6 +401,13 @@ void SubsurfaceScattering::DrawSSS()
 
 void SubsurfaceScattering::SetupResources()
 {
+	delete blurCB;
+	blurCB = nullptr;
+	for (auto** texture : { &diffuseNoAlbedoTex, &blurHorizontalTemp }) {
+		delete *texture;
+		*texture = nullptr;
+	}
+
 	{
 		blurCB = new ConstantBuffer(ConstantBufferDesc<BlurCB>(), "SSS::BlurCB");
 	}

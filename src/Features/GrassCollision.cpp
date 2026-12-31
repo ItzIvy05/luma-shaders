@@ -483,6 +483,9 @@ void GrassCollision::PostPostLoad()
 
 void GrassCollision::SetupResources()
 {
+	if (collisionTexture)
+		return;
+
 	perFrame = new ConstantBuffer(ConstantBufferDesc<PerFrame>());
 	windCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GrassWindCB>(), "GrassCollision::WindCB");
 

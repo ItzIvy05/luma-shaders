@@ -676,6 +676,12 @@ DX12SwapChain::BlurResources DX12SwapChain::GetBlurResources() const
 
 void DX12SwapChain::CreateSharedResources()
 {
+	WaitForIdle();
+	for (auto** shared : { &depthBufferShared12, &motionVectorBufferShared12, &dlssInputShared12, &dlssOutputShared12 }) {
+		delete *shared;
+		*shared = nullptr;
+	}
+
 	auto renderer = globals::game::renderer;
 
 	// Create depth buffer

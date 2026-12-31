@@ -310,6 +310,9 @@ void CloudShadows::EarlyPrepass()
 
 void CloudShadows::SetupResources()
 {
+	if (texCubemapCloudOccCopy)
+		return;
+
 	auto renderer = globals::game::renderer;
 	auto device = globals::d3d::device;
 	auto context = globals::d3d::context;

@@ -683,6 +683,9 @@ void DynamicCubemaps::SetupResources()
 	GetComputeShaderSpecularIrradiance();
 	GetComputeShaderBC6HEncode();
 
+	if (envTexture)
+		return;
+
 	auto renderer = globals::game::renderer;
 	auto device = globals::d3d::device;
 
