@@ -1,5 +1,21 @@
 {
     "variants": {
+        "ExtendedMaterials/HeightPyramid.cs.hlsl": [
+            { "defines": ["PASS=0"] },
+            { "defines": ["PASS=1"] },
+            { "defines": ["PASS=2"] }
+        ],
+        "ExtendedMaterials/TerrainVTLodBake.ps.hlsl": [
+            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": ["TERRAIN_VARIATION"] }
+        ],
+        "ScreenSpaceShadows/LocalContactCS.hlsl": [
+            { "defines": [] },
+            { "defines": ["TERRAIN_BLENDING"] },
+            { "defines": ["BLUR"] },
+            { "defines": ["BLUR", "TERRAIN_BLENDING"] }
+        ],
         "ScreenSpaceShadows/RaymarchCS.hlsl": [
             { "defines": ["SAMPLE_COUNT=64"] },
             { "defines": ["SAMPLE_COUNT=64", "TERRAIN_BLENDING"] },

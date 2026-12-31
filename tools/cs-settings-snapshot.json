@@ -1,6 +1,7 @@
 {
   "ref": "57a360ddf0886c62e3b3a5b674cdb21a162b2da2",
   "features": [
+    "AtmosphericOptics",
     "CSEditor",
     "CloudShadows",
     "DeveloperTools",
@@ -51,6 +52,17 @@
     "Wind"
   ],
   "settings": {
+    "AtmosphericOptics": [
+      "CoronaBrightness",
+      "Enabled",
+      "FollowWeather",
+      "ForcedDisplay",
+      "HaloDayChance",
+      "MoonBrightness",
+      "PillarBrightness",
+      "RareDisplayChance",
+      "SunBrightness"
+    ],
     "CloudShadows": [
       "Opacity"
     ],
@@ -120,11 +132,13 @@
     ],
     "ExtendedMaterials": [
       "EnableComplexMaterial",
+      "EnableExtendedTerrainLodNoise",
       "EnableHeightBlending",
       "EnableParallax",
       "EnableParallaxWarpingFix",
       "EnableShadows",
-      "EnableTerrain"
+      "EnableTerrain",
+      "ExtendTerrainIntoLod"
     ],
     "ExtendedTranslucency": [
       "AlphaMode",
@@ -1083,6 +1097,8 @@
     "ScreenSpaceShadows": [
       "BilinearThreshold",
       "Enable",
+      "LocalContactEnable",
+      "LocalContactStrength",
       "SampleCount",
       "ShadowContrast",
       "SurfaceThickness"
@@ -1159,7 +1175,6 @@
       "EnableTerrainShadow"
     ],
     "TerrainVariation": [
-      "enableLODTerrainTilingFix",
       "enableMeshSupport"
     ],
     "TreeWind": [
