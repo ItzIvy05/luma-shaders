@@ -3,6 +3,7 @@
 #include "CascadeCadence.h"
 #include "Features/HiZOcclusion.h"
 #include "Globals.h"
+#include "LampShadows.h"
 #include "Utils/VersionedRelocation.h"
 
 namespace SunCascades
@@ -352,7 +353,7 @@ namespace SunCascades
 						std::scoped_lock guard(lock);
 						cadence.Forget(~0u);
 					}
-					func(a_light, a_descriptor, a_count, a_flags);
+					LampShadows::Render(a_light, a_descriptor, a_count, a_flags, reinterpret_cast<LampShadows::RenderFn>(func.address()));
 					return;
 				}
 				const int i = CascadeOf(a_light, a_descriptor);
@@ -439,7 +440,7 @@ namespace SunCascades
 		{
 			static void thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 			{
-				if (draining) {
+				if (draining || LampShadows::DrawPass(a_pass, a_technique, a_alphaTest, a_renderFlags, reinterpret_cast<LampShadows::PassFn>(func.address()))) {
 					return;
 				}
 				func(a_pass, a_technique, a_alphaTest, a_renderFlags);
@@ -469,6 +470,9 @@ namespace SunCascades
 
 		stl::detour_thunk<BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100854, 107644));
 		passHooked = BSBatchRenderer_RenderPassImmediately::func.address() != 0;
+		if (passHooked) {
+			LampShadows::Install();
+		}
 
 		// first registration is hiz's hook
 		const auto secondRegistration = REL::RelocationID(74809, 76558).address() + REL::Relocate(0x159, 0x199);  // BSCullingProcess::sub
