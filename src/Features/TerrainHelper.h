@@ -58,6 +58,8 @@ public:
 	 */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
 
+	ID3D11ShaderResourceView* GetDisplacementSRV(uint32_t layer) const;
+
 	/**
 	 * @brief Extracts parallax textures from a land object's texture sets and caches them by material hash.
 	 * @param land The land object whose quad textures are processed.

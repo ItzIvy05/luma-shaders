@@ -12,6 +12,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/FurShells.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
@@ -352,6 +353,9 @@ void Deferred::DeferredPasses()
 	auto finalDepthCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
 	context->CopyResource(REX::W32::AsReal(finalDepthCopy.texture), REX::W32::AsReal(depth.texture));
 	sceneDepthFinal = true;
+
+	if (globals::features::extendedMaterials.loaded)
+		globals::features::extendedMaterials.terrainVT.DispatchFeedback(REX::W32::AsReal(finalDepthCopy.depthSRV));
 	auto reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE];
 
 	auto motionVectors = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
@@ -829,7 +833,7 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	if (globals::shaderCache->IsEnabled() && globals::state->inWorld) {
 		auto& terrainBlending = globals::features::terrainBlending;
 		// Defer terrain rendering until after everything else
-		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
+		if ((terrainBlending.loaded && terrainBlending.settings.Enabled) || terrainBlending.useTerrainVT) {
 			terrainBlending.RenderTerrainBlendingPasses();
 		}
 	}
@@ -881,8 +885,10 @@ void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 	auto& permutationData = state->permutationData;
 	permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	state->SetFirstPersonView(true);
+	permutationData.ExtraFeatureDescriptor |= static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend);
 	func(a1, a2);
 	state->SetFirstPersonView(false);
+	permutationData.ExtraFeatureDescriptor &= ~static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend);
 	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 }
 

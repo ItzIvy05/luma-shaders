@@ -28,6 +28,7 @@ namespace LandscapeSeams
 
 	static const uint FlagPbr = 1u << 0;
 	static const uint FlagGlint = 1u << 8;
+	static const uint FlagDisplacement = 1u << 16;
 	static const uint FlagValid = 1u << 31;
 
 	static const float QuadSize = 2048.0;
@@ -43,6 +44,11 @@ namespace LandscapeSeams
 	Texture2D<float4> Color1 : register(t122);
 	Texture2D<float4> Normal1 : register(t123);
 	Texture2D<float4> Rmaos1 : register(t124);
+
+#if defined(EM_VT_BAKE)
+	Texture2D<float4> Displacement0 : register(t27);
+	Texture2D<float4> Displacement1 : register(t28);
+#endif
 
 	static QuadData Data;
 	static float2 ExtraWeights = 0;

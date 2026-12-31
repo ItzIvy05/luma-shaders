@@ -458,6 +458,7 @@ public:
 		IsGalaxyLayer = 1 << 16,
 		PlacedEffect = 1 << 17,  ///< Effect mesh of a placed static, such as river foam and rapids
 		WaterFlowmapAtlas = 1 << 18,  ///< Water draw whose ObjectUV and CellTexCoordOffset hold Unified Water flowmap atlas values
+		LeafCards = 1 << 19,
 		SnowInactive = 1 << 21,
 		SnowLODTree = 1 << 22,
 		SnowRooftop = 1 << 23,
@@ -476,7 +477,8 @@ public:
 		THLand5HasDisplacement = 1 << 5,
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
-		TVMeshVariation = 1 << 10
+		TVMeshVariation = 1 << 10,
+		TerrainNoBlend = 1 << 11
 	};
 
 	bool inWorld = false;
@@ -552,18 +554,15 @@ public:
 		// Model-space height of the grass mesh being drawn, for root-to-tip canopy occlusion.
 		float GrassCanopyHeight;
 
+		uint HeightPyramidSlices[4]{};
+
 		// Interior Sun window glow scale for the current lighting draw; 1 leaves emittance unchanged.
 		float MaterialEmissiveMultiplier = 1.0f;
 		float PerShaderPadding[3]{};
 
 		bool operator==(const PermutationCB& other) const
 		{
-			return VertexShaderDescriptor == other.VertexShaderDescriptor &&
-			       PixelShaderDescriptor == other.PixelShaderDescriptor &&
-			       ExtraShaderDescriptor == other.ExtraShaderDescriptor &&
-			       ExtraFeatureDescriptor == other.ExtraFeatureDescriptor &&
-			       EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI &&
-			       GrassCanopyHeight == other.GrassCanopyHeight && MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier;
+			return VertexShaderDescriptor == other.VertexShaderDescriptor && PixelShaderDescriptor == other.PixelShaderDescriptor && ExtraShaderDescriptor == other.ExtraShaderDescriptor && ExtraFeatureDescriptor == other.ExtraFeatureDescriptor && EffectRadius == other.EffectRadius && BaseTextureIsWorking == other.BaseTextureIsWorking && RenderToUI == other.RenderToUI && GrassCanopyHeight == other.GrassCanopyHeight && MaterialEmissiveMultiplier == other.MaterialEmissiveMultiplier && std::equal(std::begin(HeightPyramidSlices), std::end(HeightPyramidSlices), std::begin(other.HeightPyramidSlices));
 		}
 	};
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);

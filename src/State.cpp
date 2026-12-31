@@ -19,6 +19,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
@@ -109,10 +110,16 @@ void State::DispatchSceneTransitions()
 void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
-	permutationData.ExtraShaderDescriptor &= ~additiveLighting;
+	constexpr auto leafCards = static_cast<uint32_t>(ExtraShaderDescriptors::LeafCards);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | leafCards);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	using enum RE::BSShaderProperty::EShaderPropertyFlag;
+	const auto* property = a_pass->shaderProperty;
+	if (property && (property->flags.any(kTreeAnim) || (property->flags.any(kTwoSided) && property->flags.none(kDecal, kDynamicDecal))))
+		permutationData.ExtraShaderDescriptor |= leafCards;
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
@@ -286,9 +293,19 @@ void State::Draw(bool a_isCompute)
 			globals::features::treeWind.SetShaderResources(context);
 		}
 
+		if (globals::features::extendedMaterials.loaded) {
+			ZoneScopedN("ExtendedMaterials::PrepareHeightPyramids");
+			globals::features::extendedMaterials.PrepareHeightPyramids(context);
+		}
+
 		if (permutationData != permutationDataPrevious) {
 			permutationCB->Update(permutationData);
 			permutationDataPrevious = permutationData;
+		}
+
+		if (globals::features::extendedMaterials.loaded) {
+			if (globals::features::extendedMaterials.terrainVTBake.IsBaking())
+				globals::features::extendedMaterials.terrainVTBake.ShaderHacks();
 		}
 
 		if (currentShader && updateShader) {
@@ -1551,6 +1568,9 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 
 				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
+
+				if (globals::features::extendedMaterials.ExtendsTerrainIntoLod() && SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor) == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
+					a_pixelDescriptor = (a_pixelDescriptor & ~(0x3Fu << 24)) | ((uint32_t)SIE::ShaderCache::LightingShaderTechniques::MTLand << 24);
 
 				if (deferred->deferredPass || a_forceDeferred)
 					a_pixelDescriptor |= (uint32_t)SIE::ShaderCache::LightingShaderFlags::Deferred;

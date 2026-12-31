@@ -190,6 +190,11 @@ void TerrainHelper::Reset()
 	}
 }
 
+ID3D11ShaderResourceView* TerrainHelper::GetDisplacementSRV(uint32_t layer) const
+{
+	return layer < THExtendedRendererState::NumPSTextures ? thExtendedRendererState.PSTexture[layer] : nullptr;
+}
+
 void TerrainHelper::SetShaderResources(ID3D11DeviceContext* a_context)
 {
 	uint32_t mask = thExtendedRendererState.PSResourceModifiedBits;

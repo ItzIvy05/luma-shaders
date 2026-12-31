@@ -1,5 +1,6 @@
 #include "SnowDeformation.h"
 
+#include "Features/ExtendedMaterials.h"
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
@@ -8,6 +9,7 @@
 #include "State.h"
 #include "Utils/ActorUtils.h"
 #include "Utils/D3D.h"
+#include "Utils/DebugSection.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 #include "Utils/VersionedRelocation.h"
@@ -789,6 +791,7 @@ void SnowDeformation::SetupResources()
 			level.tileSize = level.cellSize * static_cast<float>(kTileTexels);
 			level.fadeStart = kFadeStartTiles * level.tileSize;
 			level.fadeEnd = kFadeEndTiles * level.tileSize;
+			delete level.activityTexture;
 			level.activityTexture = new Texture2D(activityDesc, i == 0 ? "SnowDeformation::Activity" : "SnowDeformation::ActivityCoarse");
 			level.activityTexture->CreateSRV(srvDesc);
 		}
@@ -807,6 +810,7 @@ void SnowDeformation::SetupResources()
 		desc.SampleDesc.Count = 1;
 		desc.Usage = D3D11_USAGE_DEFAULT;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		delete blanketLandTexture;
 		blanketLandTexture = new Texture2D(desc, "SnowDeformation::BlanketLand");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
@@ -817,6 +821,7 @@ void SnowDeformation::SetupResources()
 
 		desc.Format = DXGI_FORMAT_R32_FLOAT;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		delete blanketTexture;
 		blanketTexture = new Texture2D(desc, "SnowDeformation::Blanket");
 		srvDesc.Format = desc.Format;
 		blanketTexture->CreateSRV(srvDesc);
@@ -2591,7 +2596,7 @@ SnowDeformation::Layout SnowDeformation::ValidateBoundVertexShader(DrawKind a_ki
 	Layout result = validate(bound);
 	if (result == Layout::Valid)
 		allow(bound);
-	if (result == Layout::Valid && a_kind == DrawKind::Depth && terrainBlending.loaded && terrainBlending.settings.Enabled) {
+	if (result == Layout::Valid && a_kind == DrawKind::Depth && terrainBlending.BlendsDepth()) {
 		auto vanilla = *globals::game::currentVertexShader;
 		auto vanillaShader = vanilla ? reinterpret_cast<ID3D11VertexShader*>(vanilla->shader) : nullptr;
 		if (!vanillaShader) {
@@ -2706,6 +2711,8 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 	if (drawActive)
 		EndLandscapeDraw();
 	if (shaderCompileFailed || !windowValid)
+		return;
+	if (globals::features::extendedMaterials.loaded && globals::features::extendedMaterials.terrainVTBake.IsBaking())
 		return;
 
 	const bool learnLayout = a_kind == DrawKind::Lighting && !lightingLayoutSeen;
@@ -3458,23 +3465,27 @@ void SnowDeformation::DrawSettings()
 	ImGui::SliderFloat(T(TKEY("triangle_size"), "Triangle Size"), &settings.TrianglePixels, 2.0f, 32.0f, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextWrapped("%s", T(TKEY("triangle_size_tooltip"), "On-screen size of the triangles generated over prints, in pixels. Lower is sharper and costs more."));
+}
 
-	if (ImGui::TreeNodeEx(T(TKEY("debug"), "Debug"))) {
-		ImGui::Text("%s: %u", T(TKEY("debug_stamps"), "Stamps last frame"), debugShown.stamps);
-		ImGui::Text("%s: %u", T(TKEY("debug_ground_stamps"), "Mud, sand and ash stamps"), debugShown.groundStamps);
-		ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_snow_heights"), "Actors standing in snow (player height)"), snowHeightActors, playerSnowHeight);
-		ImGui::Text("%s: %u / %u", T(TKEY("debug_tiles"), "Active / updated tiles"), debugShown.activeTiles, debugShown.dispatchedTiles);
-		ImGui::Text("%s: %u / %u / %u / %u", T(TKEY("debug_draws"), "Displaced draws (depth / lighting / shadow / decal)"), debugShown.depthDraws, debugShown.lightingDraws, debugShown.shadowDraws, debugShown.decalDraws);
-		ImGui::Text("%s: %u / %u", T(TKEY("debug_rejects"), "Draws skipped (layout / camera)"), debugShown.layoutRejects, debugShown.skippedDraws);
-		ImGui::Text("%s: %s", T(TKEY("debug_snow_cover"), "Winter Cover gating"), debugShown.snowCover ? T("common.yes", "Yes") : T("common.no", "No"));
-		ImGui::Text("%s: %s", T(TKEY("debug_layout"), "Landscape shader layout"), lightingLayoutSeen ? T(TKEY("debug_layout_valid"), "Valid") : T(TKEY("debug_layout_unknown"), "Not seen yet"));
-		ImGui::Text("%s: %zu", T(TKEY("debug_blocked"), "Landscape pieces recently blocked after a mismatch"), lightingRejected.size());
-		ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_sunk"), "Actors sunk into prints (deepest)"), sunkActors, deepestSink);
-		ImGui::Text("%s: %s (%u / %d)", T(TKEY("debug_blanket"), "Snow blanket (land texels ready)"), blanketActive ? T("common.yes", "Yes") : T("common.no", "No"), blanketReady, kBlanketTexels * kBlanketTexels);
-		if (ImGui::Button(T(TKEY("clear_prints"), "Clear Prints")))
-			ClearField();
-		ImGui::TreePop();
-	}
+void SnowDeformation::DrawDebugSection()
+{
+	Util::DebugSection section;
+	if (!section)
+		return;
+
+	ImGui::Text("%s: %u", T(TKEY("debug_stamps"), "Stamps last frame"), debugShown.stamps);
+	ImGui::Text("%s: %u", T(TKEY("debug_ground_stamps"), "Mud, sand and ash stamps"), debugShown.groundStamps);
+	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_snow_heights"), "Actors standing in snow (player height)"), snowHeightActors, playerSnowHeight);
+	ImGui::Text("%s: %u / %u", T(TKEY("debug_tiles"), "Active / updated tiles"), debugShown.activeTiles, debugShown.dispatchedTiles);
+	ImGui::Text("%s: %u / %u / %u / %u", T(TKEY("debug_draws"), "Displaced draws (depth / lighting / shadow / decal)"), debugShown.depthDraws, debugShown.lightingDraws, debugShown.shadowDraws, debugShown.decalDraws);
+	ImGui::Text("%s: %u / %u", T(TKEY("debug_rejects"), "Draws skipped (layout / camera)"), debugShown.layoutRejects, debugShown.skippedDraws);
+	ImGui::Text("%s: %s", T(TKEY("debug_snow_cover"), "Winter Cover gating"), debugShown.snowCover ? T("common.yes", "Yes") : T("common.no", "No"));
+	ImGui::Text("%s: %s", T(TKEY("debug_layout"), "Landscape shader layout"), lightingLayoutSeen ? T(TKEY("debug_layout_valid"), "Valid") : T(TKEY("debug_layout_unknown"), "Not seen yet"));
+	ImGui::Text("%s: %zu", T(TKEY("debug_blocked"), "Landscape pieces recently blocked after a mismatch"), lightingRejected.size());
+	ImGui::Text("%s: %u (%.1f)", T(TKEY("debug_sunk"), "Actors sunk into prints (deepest)"), sunkActors, deepestSink);
+	ImGui::Text("%s: %s (%u / %d)", T(TKEY("debug_blanket"), "Snow blanket (land texels ready)"), blanketActive ? T("common.yes", "Yes") : T("common.no", "No"), blanketReady, kBlanketTexels * kBlanketTexels);
+	if (ImGui::Button(T(TKEY("clear_prints"), "Clear Prints")))
+		ClearField();
 }
 
 void SnowDeformation::LoadSettings(json& o_json)

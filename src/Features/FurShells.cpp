@@ -817,7 +817,6 @@ void FurShells::BindPass(const PerPass& a_perPass, ID3D11ShaderResourceView* a_s
 
 	ID3D11Buffer* buffer = perPassCB->CB();
 	context->VSSetConstantBuffers(PerPassSlot, 1, &buffer);
-	context->PSSetConstantBuffers(PerPassSlot, 1, &buffer);
 	context->PSSetShaderResources(ShellTextureSlot, 1, &a_shellView);
 	if (a_normalView)
 		context->VSSetShaderResources(NormalTextureSlot, 1, &a_normalView);
@@ -900,11 +899,18 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_b
 		return replaying;
 	}
 
+	ID3D11Buffer* perPass = perPassCB->CB();
+	winrt::com_ptr<ID3D11Buffer> savedConstants;
+	context->PSGetConstantBuffers(PerPassSlot, 1, savedConstants.put());
+	ID3D11Buffer* previousConstants = savedConstants.get();
+
 	if (overlayPass) {
 		context->OMSetDepthStencilState(states->overlay.get(), stencilRef);
 		context->VSSetShader(furVertexShader, nullptr, 0);
 		context->PSSetShader(furPixelShader, nullptr, 0);
+		context->PSSetConstantBuffers(PerPassSlot, 1, &perPass);
 		context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
+		context->PSSetConstantBuffers(PerPassSlot, 1, &previousConstants);
 		context->VSSetShader(savedVertexShader.get(), nullptr, 0);
 		context->PSSetShader(savedPixelShader.get(), nullptr, 0);
 		context->OMSetDepthStencilState(depthState.get(), stencilRef);
@@ -919,6 +925,7 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_b
 	context->OMSetBlendState(noColorWrite.get(), nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(states->prepass.get(), stencilRef);
 	context->PSSetShader(depthPixelShader, nullptr, 0);
+	context->PSSetConstantBuffers(PerPassSlot, 1, &perPass);
 	context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
 
 	context->OMSetBlendState(blendState.get(), blendFactor, sampleMask);
@@ -926,6 +933,7 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_startIndexLocation, INT a_b
 	context->PSSetShader(furPixelShader, nullptr, 0);
 	context->DrawIndexedInstanced(a_indexCount, instanceCount, a_startIndexLocation, a_baseVertexLocation, 0);
 
+	context->PSSetConstantBuffers(PerPassSlot, 1, &previousConstants);
 	context->OMSetDepthStencilState(depthState.get(), stencilRef);
 	return true;
 }

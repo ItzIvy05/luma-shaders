@@ -75,6 +75,10 @@ public:
 	bool renderTerrainDepth = false;
 	bool renderAltTerrain = false;
 
+	bool useTerrainVT = false;
+
+	bool BlendsDepth() const { return loaded && settings.Enabled && !useTerrainVT; }
+
 	RE::NiPoint3 eyePosition;
 
 	struct RenderPass
@@ -86,8 +90,18 @@ public:
 		uint32_t cullMode;
 	};
 
+	static constexpr float kBlendDistance = 1024.0f;
+
+	bool IsNearTerrain(const RE::BSRenderPass* a_pass) const;
+
+	static bool IsMovable(const RE::BSRenderPass* a_pass);
+
 	std::vector<RenderPass> renderPasses;
 	std::vector<RenderPass> terrainRenderPasses;
+	std::vector<RenderPass> farTerrainRenderPasses;
+	uint passesFrame = 0;
+
+	void DropStalePasses();
 
 	/** @brief Applies terrain-specific vertex shader overrides and render target swaps during depth rendering. */
 	void TerrainShaderHacks();
@@ -98,7 +112,6 @@ public:
 	void ResetTerrainDepth();
 	/** @brief Blends the main and terrain depth buffers using a compute shader dispatch. */
 	void BlendPrepassDepths();
-	bool IsBlendedTerrainPass(RE::BSRenderPass* a_pass) const;
 
 	Texture2D* blendedDepthTexture = nullptr;
 	Texture2D* blendedDepthTexture16 = nullptr;
@@ -133,8 +146,14 @@ public:
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
 
+		static inline bool installed = false;
+
 		static void Install()
 		{
+			if (installed)
+				return;
+			installed = true;
+
 			// To know when we are rendering z-prepass depth vs shadows depth
 			stl::write_thunk_call<Main_RenderDepth>(REL::RelocationID(35560, 36559).address() + Util::VersionedRelocation::Select(0x395, 0x395, 0x3B3));
 

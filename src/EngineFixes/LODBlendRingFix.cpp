@@ -1,5 +1,6 @@
 #include "LODBlendRingFix.h"
 
+#include "Features/ExtendedMaterials.h"
 #include "Globals.h"
 
 namespace
@@ -48,7 +49,7 @@ void LODBlendRingFix::Update()
 {
 	auto* tes = globals::game::tes;
 	auto* player = globals::game::player;
-	if (!tes || !player || tes->interiorCell || !tes->GetRuntimeData2().worldSpace) {
+	if (!tes || !player || tes->interiorCell || !tes->GetRuntimeData2().worldSpace || globals::features::extendedMaterials.ExtendsTerrainIntoLod()) {
 		if (sliding)
 			EndSlide();
 		hasCenter = false;

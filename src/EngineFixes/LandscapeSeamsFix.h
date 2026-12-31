@@ -6,6 +6,7 @@
 #include <memory>
 #include <shared_mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 /** @brief Blends landscape textures across quad borders and lifts the six textures per quad limit. */
@@ -69,6 +70,7 @@ struct LandscapeSeamsFix : EngineFix
 		winrt::com_ptr<ID3D11ShaderResourceView> weights;
 		winrt::com_ptr<ID3D11ShaderResourceView> data;
 		std::array<std::array<RE::NiSourceTexturePtr, TexturesPerExtra>, MaxExtraLayers> extras;
+		std::array<RE::NiSourceTexturePtr, MaxExtraLayers> displacements;
 	};
 
 	struct Quad
@@ -80,6 +82,15 @@ struct LandscapeSeamsFix : EngineFix
 		std::shared_ptr<Resources> resources;
 		uint64_t generation = 0;
 		bool pbr = false;
+		std::array<RE::TESLandTexture*, MaxExtraLayers> extras{};
+		bool extrasValid = false;
+		size_t blendHash = 0;
+	};
+
+	struct BorderQuad
+	{
+		std::array<RE::TESLandTexture*, EngineLayers> slots{};
+		Border border{};
 	};
 
 	struct Healed
@@ -99,12 +110,32 @@ struct LandscapeSeamsFix : EngineFix
 	bool IsBlended(RE::BSGeometry* a_geometry);
 	/** @brief Binds the quad's weights, quad data and borrowed textures to t117-t124. Render thread only, before the draw. */
 	void Bind(RE::BSGeometry* a_geometry);
-	/** @brief Reads a newly set up land record's quads and rebuilds them and their neighbours. */
+	const std::array<ID3D11ShaderResourceView*, MaxExtraLayers>& GetBoundDisplacements() const { return boundDisplacements; }
 	void TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land);
+	bool AddUnloadedCell(uint32_t a_worldSpace, int32_t a_cellX, int32_t a_cellY, const std::array<BorderQuad, 4>& a_quads);
+	std::unordered_set<QuadKey, QuadKeyHash> TakeChangedQuads();
+
+	static constexpr uint32_t PerimeterIndex(uint32_t a_x, uint32_t a_y)
+	{
+		if (a_y == 0)
+			return a_x;
+		if (a_y == GridSize - 1)
+			return 17 + a_x;
+		return (a_x == 0 ? 33 : 48) + a_y;
+	}
 
 private:
 	struct Hooks;
 
+	struct Sharer
+	{
+		const Quad* quad;
+		uint32_t perimeter;
+	};
+
+	uint32_t FindSharers(const QuadKey& a_key, int a_x, int a_y, std::array<Sharer, 3>& a_out) const;
+	void SelectExtras(const QuadKey& a_key, Quad& a_quad) const;
+	std::vector<QuadKey> CollectRebuilds(const std::vector<QuadKey>& a_changed);
 	void Heal(const QuadKey& a_key, const Quad& a_quad, Healed& a_out) const;
 	std::shared_ptr<Resources> CreateResources(const Healed& a_healed) const;
 	void Rebuild(const std::vector<QuadKey>& a_keys);
@@ -113,5 +144,8 @@ private:
 	std::unordered_map<QuadKey, Quad, QuadKeyHash> quads;
 	std::unordered_map<RE::BSGeometry*, QuadKey> loadedQuads;
 	std::vector<RE::BSGeometry*> retiredGeometry;
+	std::unordered_set<QuadKey, QuadKeyHash> changedQuads;
+	std::array<ID3D11ShaderResourceView*, MaxExtraLayers> boundDisplacements{};
+	std::shared_ptr<Resources> boundResources;
 	uint32_t currentWorldSpace = 0;
 };

@@ -1,6 +1,10 @@
 #pragma once
 
 #include "Buffer.h"
+#include "ExtendedMaterials/HeightPyramidCache.h"
+#include "ExtendedMaterials/LodTerrain.h"
+#include "ExtendedMaterials/TerrainVT.h"
+#include "ExtendedMaterials/TerrainVTBake.h"
 
 struct ExtendedMaterials : Feature
 {
@@ -23,6 +27,8 @@ struct ExtendedMaterials : Feature
 	/** @brief Returns true for Lighting and Grass shader types. */
 	bool HasShaderDefine(RE::BSShader::Type shaderType) override;
 
+	void GenerateShaderPermutations(RE::BSShader* shader) override;
+
 	struct alignas(16) Settings
 	{
 		uint EnableComplexMaterial = 1;
@@ -33,8 +39,8 @@ struct ExtendedMaterials : Feature
 
 		uint EnableShadows = 1;
 		uint EnableParallaxWarpingFix = 1;
-
-		uint pad[2]{};
+		uint ExtendTerrainIntoLod = 1;
+		uint EnableExtendedTerrainLodNoise = 0;
 	};
 	STATIC_ASSERT_ALIGNAS_16(Settings);
 
@@ -45,6 +51,38 @@ struct ExtendedMaterials : Feature
 
 	/** @brief Draws the ImGui settings UI for complex material, parallax, and shadow options. */
 	virtual void DrawSettings() override;
+	virtual bool HasDebugSection() const override { return true; }
+	virtual void DrawDebugSection() override;
+
+	virtual void PostPostLoad() override;
+
+	virtual void SetupResources() override;
+
+	virtual void GameLoaded() override;
+
+	virtual void EarlyPrepass() override;
+
+	virtual void ClearShaderCache() override;
+
+	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
+
+	bool TerrainVTActive() const;
+
+	bool ExtendsTerrainIntoLod() const { return loaded && settings.ExtendTerrainIntoLod && TerrainVTActive(); }
+
+	void PrepareHeightPyramids(ID3D11DeviceContext* context);
+
+	HeightPyramidCache heightPyramids;
+
+	void BakeTerrainVT(const std::vector<TerrainVTBake::TerrainPass>& passes, const std::function<void(size_t index)>& draw);
+
+	LodTerrain lodTerrain;
+	std::atomic_bool terrainResetPending = false;
+	std::optional<bool> terrainVTWasActive;
+
+	TerrainVT terrainVT;
+
+	TerrainVTBake terrainVTBake;
 
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;

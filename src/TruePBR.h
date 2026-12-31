@@ -173,6 +173,8 @@ public:
 	 * @param a_context The D3D11 device context to bind resources on.
 	 */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
+	ID3D11ShaderResourceView* GetLandscapeDisplacementSRV(uint32_t layer) const;
+
 	/**
 	 * @brief Pre-compiles all PBR-specific lighting shader permutations.
 	 * @param shader The BSShader whose PBR permutations to generate.

@@ -27,46 +27,24 @@ struct DisplacementParams
 	float FlattenAmount;
 };
 
+#include "ExtendedMaterials/ExtendedMaterialsHeightPyramid.hlsli"
+#if defined(EM_TERRAIN_VT_LAND)
+#	include "ExtendedMaterials/ExtendedMaterialsTerrainVT.hlsli"
+#endif
+
 namespace ExtendedMaterials
 {
-	static const float ShadowIntensity = 2.0;
 	static const float ParallaxCheapDistance = 1024.0;
 	static const float ParallaxNearShadowQuality = 1.0;
 	static const float ParallaxFarShadowQuality = 0.5;
-	static const float TerrainParallaxShadowMaxMipLevel = 2.0;
+	static const float ParallaxPointShadowQualityScale = 0.25;
 
-	// Coarse height-map mip for POM march. Distance bias is applied and floored.
-	// Grazing bias is omitted — it creates discontinuous hits.
-	inline float ComputeParallaxMarchMip(float baseMip, float viewDist)
-	{
-		float m = baseMip + 1.0;
-		m += min(2.0, baseMip * 0.5);
-		float farFloor = viewDist > 0.0 ? lerp(0.0, 3.0, saturate((viewDist - 512.0) * rcp(1536.0))) : saturate(baseMip - 1.0);
-		m = max(m, farFloor);
-		return floor(m);
-	}
+	static const uint ParallaxTraceMaxIterations = 48;
+	static const uint ParallaxTraceBisections = 3;
 
-	inline uint ParallaxShadowTapCount(float quality)
+	inline uint ParallaxShadowIterations(float quality)
 	{
-		uint taps = 1;
-		if (quality > 0.25)
-			taps++;
-		if (quality > 0.5)
-			taps++;
-		if (quality > 0.75)
-			taps++;
-		return taps;
-	}
-
-	// Per-tap shadow strength, faded toward the far tap set so the near/far quality switch has no step.
-	inline float4 ParallaxShadowTapWeights(float quality, float farFade)
-	{
-		const float4 tapIndex = float4(0, 1, 2, 3);
-		float tapCount = (float)ParallaxShadowTapCount(quality);
-		float farTapCount = (float)ParallaxShadowTapCount(ParallaxFarShadowQuality);
-		float4 nearWeights = (float4)(tapIndex < tapCount) * (4.0 / tapCount);
-		float4 farWeights = (float4)(tapIndex < farTapCount) * (4.0 / farTapCount);
-		return ShadowIntensity * lerp(nearWeights, farWeights, farFade);
+		return (uint)lerp(4.0, 12.0, saturate(quality));
 	}
 
 	float ScaleDisplacement(float displacement, DisplacementParams params)
@@ -84,18 +62,8 @@ namespace ExtendedMaterials
 		return float4(AdjustDisplacementNormalized(displacement.x, params), AdjustDisplacementNormalized(displacement.y, params), AdjustDisplacementNormalized(displacement.z, params), AdjustDisplacementNormalized(displacement.w, params));
 	}
 
-	float GetMipLevelFromDims(float2 coords, float2 textureDims)
+	float GetMipLevelFromTexelGradients(float2 dxSize, float2 dySize)
 	{
-#if !defined(PARALLAX) && !defined(TRUE_PBR)
-		textureDims /= 2.0;
-#endif
-
-		float2 texCoordsPerSize = coords * textureDims;
-
-		// Compute the current gradients:
-		float2 dxSize = ddx(texCoordsPerSize);
-		float2 dySize = ddy(texCoordsPerSize);
-
 		// Standard mipmapping uses max here
 		float minTexCoordDelta = min(dot(dxSize, dxSize), dot(dySize, dySize));
 
@@ -107,6 +75,16 @@ namespace ExtendedMaterials
 #endif
 
 		return floor(max(mipLevel + SharedData::MipBias, 0));
+	}
+
+	float GetMipLevelFromDims(float2 coords, float2 textureDims)
+	{
+#if !defined(PARALLAX) && !defined(TRUE_PBR)
+		textureDims /= 2.0;
+#endif
+
+		float2 texCoordsPerSize = coords * textureDims;
+		return GetMipLevelFromTexelGradients(ddx(texCoordsPerSize), ddy(texCoordsPerSize));
 	}
 
 	float GetMipLevel(float2 coords, Texture2D<float4> tex)
