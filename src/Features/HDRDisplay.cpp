@@ -937,8 +937,16 @@ bool HDRDisplay::ShouldUseD3D12UIBuffer()
 	return GetD3D12UIBufferMode().useUIBuffer;
 }
 
+void HDRDisplay::BeginPreview(ID3D11RenderTargetView* target)
+{
+	auto* ui = RE::UI::GetSingleton();
+	if (ui && ui->IsItemMenuOpen() && (ui->IsMenuOpen(RE::MagicMenu::MENU_NAME) || ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME) || ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME) || ui->IsMenuOpen(RE::BarterMenu::MENU_NAME) || ui->IsMenuOpen(RE::GiftMenu::MENU_NAME) || ui->IsMenuOpen(RE::CraftingMenu::MENU_NAME)))
+		previewTarget = target;
+}
+
 void HDRDisplay::SetUIBuffer()
 {
+	previewTarget = nullptr;
 	auto& fb = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
 
 	// D3D12 swap chain path: route UI to uiBufferWrapped only when a compositor
@@ -963,6 +971,7 @@ void HDRDisplay::SetUIBuffer()
 		                                                                   upscaling.dx12SwapChain.swapChainBufferWrapped->rtv;
 
 		if (uiBufferMode.useUIBuffer) {
+			BeginPreview(targetRTV);
 			float clearColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 			globals::profiler->BeginPass("HDRDisplay::ClearUI");
 			globals::d3d::context->ClearRenderTargetView(targetRTV, clearColor);
@@ -984,6 +993,8 @@ void HDRDisplay::SetUIBuffer()
 
 	if (!uiTexture || !uiTexture->rtv || !hdrDataCB || !outputTexture)
 		return;
+
+	BeginPreview(uiTexture->rtv.get());
 
 	if (!savedFramebufferRTV) {
 		savedFramebufferRTV = REX::W32::AsReal(fb.RTV);
@@ -1051,7 +1062,7 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
-	// Vtable slot 35 — patches alpha blend to [One, InvSrcAlpha, Add] when UI is composited from a
+	// Vtable slot 35 — normally patches alpha blend to [One, InvSrcAlpha, Add] when UI is composited from a
 	// separate buffer. Mods using [InvSrcAlpha, Zero] (e.g. IED) write alpha*(1-alpha) instead
 	// of alpha, causing ~94% scene bleed through opaque windows in the HDROutputCS composite.
 	// Only states set while the UI target is bound are patched, so other passes keep the alpha they write.
@@ -1059,15 +1070,12 @@ namespace
 	{
 		static void WINAPI thunk(ID3D11DeviceContext* This, ID3D11BlendState* pBlendState, const FLOAT BlendFactor[4], UINT SampleMask)
 		{
-			if (pBlendState) {
+			if (This == globals::d3d::context && pBlendState) {
 				auto& hdr = globals::features::hdrDisplay;
 				const bool d3d11HdrCapture = hdr.loaded && hdr.settings.enableHDR && hdr.uiTexture;
 				const bool fgCapture = globals::features::upscaling.d3d12SwapChainActive;
-				if (d3d11HdrCapture || fgCapture) {
-					auto* patched = hdr.GetPatchedAlphaBlendState(pBlendState);
-					if (patched != pBlendState && hdr.IsUICoverageTargetBound(d3d11HdrCapture, fgCapture))
-						pBlendState = patched;
-				}
+				if (d3d11HdrCapture || fgCapture)
+					pBlendState = hdr.GetPatchedAlphaBlendState(pBlendState, d3d11HdrCapture, fgCapture);
 			}
 			func(This, pBlendState, BlendFactor, SampleMask);
 		}
@@ -1081,32 +1089,61 @@ void HDRDisplay::InstallSwapChainPresentHooks(IDXGISwapChain* swapChain, std::ui
 	stl::detour_vfunc<35, ID3D11DeviceContext_OMSetBlendState>(globals::d3d::context);
 }
 
-bool HDRDisplay::IsUICoverageTargetBound(bool hdrCapture, bool framebufferIsUI) const
+ID3D11BlendState* HDRDisplay::GetPatchedAlphaBlendState(ID3D11BlendState* original, bool hdrCapture, bool framebufferIsUI)
 {
+	auto [it, inserted] = patchedBlendStateCache.try_emplace(original);
+	auto& entry = it->second;
+	if (inserted)
+		CacheBlendState(original, entry);
+
+	const bool checkPreview = previewTarget && entry.additive;
+	if (!entry.patched && !checkPreview)
+		return original;
+
+	ID3D11RenderTargetView* targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+	globals::d3d::context->OMGetRenderTargets(checkPreview ? ARRAYSIZE(targets) : 1, targets, nullptr);
 	winrt::com_ptr<ID3D11RenderTargetView> bound;
-	globals::d3d::context->OMGetRenderTargets(1, bound.put(), nullptr);
-	if (!bound)
-		return false;
+	bound.attach(targets[0]);
+	if (checkPreview) {
+		bool single = true;
+		for (size_t i = 1; i < ARRAYSIZE(targets); ++i) {
+			if (targets[i]) {
+				targets[i]->Release();
+				single = false;
+			}
+		}
+		if (single && bound.get() == previewTarget)
+			return entry.additive.get();
+	}
+
+	if (!bound || !entry.patched)
+		return original;
 
 	if (hdrCapture && uiTexture && bound.get() == uiTexture->rtv.get())
-		return true;
-	if (!framebufferIsUI)
-		return false;
-	auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
-	return bound.get() == REX::W32::AsReal(framebuffer.RTV);
+		return entry.patched.get();
+	if (framebufferIsUI) {
+		auto& framebuffer = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kFRAMEBUFFER];
+		if (bound.get() == REX::W32::AsReal(framebuffer.RTV))
+			return entry.patched.get();
+	}
+
+	return original;
 }
 
-ID3D11BlendState* HDRDisplay::GetPatchedAlphaBlendState(ID3D11BlendState* original)
+void HDRDisplay::CacheBlendState(ID3D11BlendState* original, PatchedBlendState& entry)
 {
-	auto it = patchedBlendStateCache.find(original);
-	if (it != patchedBlendStateCache.end())
-		return it->second.patched ? it->second.patched.get() : original;
-
-	auto& entry = patchedBlendStateCache[original];
 	entry.original.copy_from(original);
 
 	D3D11_BLEND_DESC desc{};
 	original->GetDesc(&desc);
+
+	const auto& first = desc.RenderTarget[0];
+	if (!desc.AlphaToCoverageEnable && first.BlendEnable && first.BlendOp == D3D11_BLEND_OP_ADD && first.DestBlend == D3D11_BLEND_ONE && (first.SrcBlend == D3D11_BLEND_SRC_ALPHA || first.SrcBlend == D3D11_BLEND_ONE) && (first.RenderTargetWriteMask & D3D11_COLOR_WRITE_ENABLE_ALPHA) && (first.RenderTargetWriteMask & (D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE))) {
+		auto masked = desc;
+		masked.RenderTarget[0].RenderTargetWriteMask &= static_cast<UINT8>(~D3D11_COLOR_WRITE_ENABLE_ALPHA);
+		if (SUCCEEDED(globals::d3d::device->CreateBlendState(&masked, entry.additive.put())))
+			Util::SetResourceName(entry.additive.get(), "HDR::AdditivePreview");
+	}
 
 	const int slotCount = desc.IndependentBlendEnable ? 8 : 1;
 	bool needsPatch = false;
@@ -1121,9 +1158,8 @@ ID3D11BlendState* HDRDisplay::GetPatchedAlphaBlendState(ID3D11BlendState* origin
 		}
 	}
 
-	if (!needsPatch) {
-		return original;
-	}
+	if (!needsPatch)
+		return;
 
 	for (int i = 0; i < slotCount; i++) {
 		auto& rt = desc.RenderTarget[i];
@@ -1138,14 +1174,8 @@ ID3D11BlendState* HDRDisplay::GetPatchedAlphaBlendState(ID3D11BlendState* origin
 			desc.RenderTarget[i] = desc.RenderTarget[0];
 	}
 
-	winrt::com_ptr<ID3D11BlendState> patched;
-	if (FAILED(globals::d3d::device->CreateBlendState(&desc, patched.put()))) {
-		return original;
-	}
-
-	auto* raw = patched.get();
-	entry.patched = std::move(patched);
-	return raw;
+	if (SUCCEEDED(globals::d3d::device->CreateBlendState(&desc, entry.patched.put())))
+		Util::SetResourceName(entry.patched.get(), "HDR::UICoverage");
 }
 
 HRESULT HDRDisplay::PresentToSwapChain(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags)
@@ -1234,6 +1264,7 @@ HRESULT HDRDisplay::HandleSwapChainPresent(
 	UINT flags,
 	const std::function<HRESULT(IDXGISwapChain*, UINT, UINT)>& presentChain)
 {
+	previewTarget = nullptr;
 	const bool frameGenActive = globals::features::upscaling.d3d12SwapChainActive;
 	const bool hdrReady = loaded && hdrDataCB && outputTexture && settings.enableHDR;
 
@@ -1475,6 +1506,7 @@ ID3D11Texture2D* HDRDisplay::ComposeCleanCapture(ID3D11ShaderResourceView* scene
 
 void HDRDisplay::DestroyResources()
 {
+	previewTarget = nullptr;
 	if (hdrTexture) {
 		hdrTexture->srv = nullptr;
 		hdrTexture->uav = nullptr;
@@ -1631,6 +1663,7 @@ void HDRDisplay::RestoreLDRRenderTargets()
 
 void HDRDisplay::ClearShaderCache()
 {
+	previewTarget = nullptr;
 	patchedBlendStateCache.clear();
 	if (hdrOutputCS) {
 		hdrOutputCS->Release();
@@ -1699,10 +1732,14 @@ void HDRDisplay::ScaleUIBrightnessForFG()
 
 	auto computeShader = GetUIBrightnessCS();
 	if (computeShader) {
+		auto* scene = upscaling.dx12SwapChain.swapChainBufferWrapped->srv;
+		context->CSSetShaderResources(0, 1, &scene);
 		context->CSSetShader(computeShader, nullptr, 0);
 		globals::profiler->BeginPass("HDRDisplay::UIBrightness");
 		context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
 		globals::profiler->EndPass();
+		scene = nullptr;
+		context->CSSetShaderResources(0, 1, &scene);
 	}
 
 	uavs[0] = nullptr;
