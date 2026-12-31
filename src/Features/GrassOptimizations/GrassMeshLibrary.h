@@ -152,6 +152,7 @@ struct GrassDrawParams
 	bool sphereNormal = false;
 	std::array<float, 3> boundCenter{};
 	float modelRadius = 0.0f;
+	float canopyHeight = 1.0f;
 	bool operator==(const GrassDrawParams&) const = default;
 };
 
@@ -219,6 +220,7 @@ struct GrassBucketKeyHash
 			combine(value);
 
 		combine(k.draw.modelRadius);
+		combine(k.draw.canopyHeight);
 
 		return hash;
 	}
