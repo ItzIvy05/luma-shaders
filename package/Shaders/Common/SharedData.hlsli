@@ -74,7 +74,8 @@ namespace SharedData
 		bool EnableHeightBlending;
 		bool EnableShadows;
 		bool EnableParallaxWarpingFix;
-		uint2 pad0;
+		bool ExtendTerrainIntoLod;
+		bool EnableExtendedTerrainLodNoise;
 	};
 
 	struct CubemapCreatorSettings
@@ -160,6 +161,8 @@ namespace SharedData
 		float WallRainDarkening;
 		bool EnableWallRain;
 		float WallRainTrailLength;
+
+		float4 LoadedArea;
 	};
 
 	struct SkylightingSettings
@@ -224,9 +227,8 @@ namespace SharedData
 	/** @brief Terrain Variation feature settings. */
 	struct TerrainVariationSettings
 	{
-		uint enableLODTerrainTilingFix;  ///< 1 = apply variation to LOD terrain.
 		uint enableMeshSupport;          ///< 1 = apply variation to landscape-textured meshes.
-		uint2 pad;
+		uint3 pad;
 	};
 
 	struct IBLSettings
@@ -684,6 +686,16 @@ namespace SharedData
 		float Fade;
 	};
 
+	struct AtmosphericOpticsSettings
+	{
+		float4 Crystals;
+		float4 Look;
+		float Time;
+		uint Enabled;
+		float2 MoonLight;
+		float4 Moons;
+	};
+
 #if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
 	struct SnowCoverSettings
 	{
@@ -800,6 +812,7 @@ namespace SharedData
 		ProceduralSunSettings proceduralSunSettings;
 		ProceduralNightSkySettings proceduralNightSkySettings;
 		RadianceCascadesSettings radianceCascadesSettings;
+		AtmosphericOpticsSettings atmosphericOpticsSettings;
 #if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
 		SnowCoverSettings snowCoverSettings;
 		IceCoverSettings iceCoverSettings;

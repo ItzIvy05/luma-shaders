@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include "Features/AtmosphericOptics.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
@@ -61,7 +62,6 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 	auto terrainVariation = globals::features::terrainVariation.settings;
 	if (flatMap) {
 		terrainShadows.EnableTerrainShadow = 0;
-		terrainVariation.enableLODTerrainTilingFix = 0;
 		wetness.Raining = 0.0f;
 		wetness.Wetness = 0.0f;
 		wetness.PuddleWetness = 0.0f;
@@ -97,6 +97,7 @@ std::pair<unsigned char*, size_t> GetFeatureBufferData(bool a_inWorld)
 		globals::features::proceduralSun.GetCommonBufferData(),
 		globals::features::proceduralNightSky.GetCommonBufferData(),
 		globals::features::radianceCascades.GetCommonBufferData(),
+		globals::features::atmosphericOptics.GetCommonBufferData(),
 		snowCover,
 		iceCover);
 }

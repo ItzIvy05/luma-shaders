@@ -3,6 +3,7 @@
 #include "CSEditor/SceneManager/SceneManager.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "Deferred.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/BirdFlocks.h"
 #include "Features/CSEditor.h"
 #include "Features/CloudShadows.h"
@@ -127,6 +128,7 @@ namespace globals
 		SceneManager sceneManager{};
 		PostProcessing postProcessing{};
 		ProceduralNightSky proceduralNightSky{};
+		AtmosphericOptics atmosphericOptics{};
 		BirdFlocks birdFlocks{};
 		ParticleSim particleSim{};
 		FurShells furShells{};

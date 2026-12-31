@@ -10,6 +10,10 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 
+#if defined(ATMOSPHERIC_OPTICS)
+#	include "AtmosphericOptics/AtmosphericOptics.hlsli"
+#endif
+
 #if defined(PROCEDURAL_SUN)
 #	include "ProceduralSun/ProceduralSun.hlsli"
 
@@ -606,11 +610,28 @@ PS_OUTPUT main(PS_INPUT input)
 #				else
 	psout.Color.xyz *= 1.0 + noiseGrad;
 #				endif
+
+#				if defined(ATMOSPHERIC_OPTICS)
+	bool opticsInSky = AtmosphericOptics::Enabled();
+#					if defined(PHYSICAL_SKY)
+	opticsInSky = opticsInSky && !SharedData::physSkyData.enabled;
+#					endif
+	[branch] if (opticsInSky)
+		psout.Color.xyz = AtmosphericOptics::ApplySky(psout.Color.xyz, normalize(input.WorldPosition.xyz));
+#				endif
 	psout.Color.w = input.Color.w;
 #			endif  // TEX
 
 #		elif defined(MOONMASK)
 	psout.Color.xyzw = baseColor;
+#			if defined(ATMOSPHERIC_OPTICS)
+	bool opticsInMask = AtmosphericOptics::Enabled();
+#				if defined(PHYSICAL_SKY)
+	opticsInMask = opticsInMask && !SharedData::physSkyData.enabled;
+#				endif
+	[branch] if (opticsInMask)
+		psout.Color.xyz = AtmosphericOptics::ApplySky(psout.Color.xyz, normalize(input.WorldPosition.xyz));
+#			endif
 
 	if (baseColor.w - AlphaTestRefRS.x < 0) {
 		discard;
@@ -724,6 +745,15 @@ PS_OUTPUT main(PS_INPUT input)
 #				endif
 		}
 	}
+#			endif
+
+#			if defined(CLOUDS) && defined(ATMOSPHERIC_OPTICS)
+	bool opticsInClouds = AtmosphericOptics::Enabled();
+#				if defined(PHYSICAL_SKY)
+	opticsInClouds = opticsInClouds && !SharedData::physSkyData.enabled;
+#				endif
+	[branch] if (opticsInClouds)
+		psout.Color.xyz = AtmosphericOptics::ApplyClouds(psout.Color, normalize(input.WorldPosition.xyz));
 #			endif
 #		endif
 

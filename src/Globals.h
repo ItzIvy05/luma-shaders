@@ -54,6 +54,7 @@ struct SceneManager;
 struct BirdFlocks;
 struct ParticleSim;
 struct ProceduralNightSky;
+struct AtmosphericOptics;
 struct FurShells;
 
 class State;
@@ -162,6 +163,7 @@ namespace globals
 		extern SceneManager sceneManager;
 		extern PostProcessing postProcessing;
 		extern ProceduralNightSky proceduralNightSky;
+		extern AtmosphericOptics atmosphericOptics;
 		extern BirdFlocks birdFlocks;
 		extern ParticleSim particleSim;
 		extern FurShells furShells;
